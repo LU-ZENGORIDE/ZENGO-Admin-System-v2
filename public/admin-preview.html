@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#faf9f5;color:#141413}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <meta charset="utf-8">
 <title>Zen Go Admin Console</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
@@ -85,6 +85,9 @@ const IconChevronLeft = (p) => <Icon {...p}><path d="M15 6l-6 6 6 6"/></Icon>;
 const IconChevronRight = (p) => <Icon {...p}><path d="M9 6l6 6-6 6"/></Icon>;
 const IconArrowRight = (p) => <Icon {...p}><path d="M5 12h14M13 6l6 6-6 6"/></Icon>;
 const IconMinus = (p) => <Icon {...p}><path d="M5 12h14"/></Icon>;
+const IconUsers = (p) => <Icon {...p}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></Icon>;
+const IconInfo = (p) => <Icon {...p}><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></Icon>;
+const IconAlertTriangle = (p) => <Icon {...p}><path d="M10.3 3.9L2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></Icon>;
 const IconClock = (p) => <Icon {...p}><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></Icon>;
 
 /* ---------------- debug mode ---------------- */
@@ -448,8 +451,9 @@ const MAP_PICKER_TRIGGER_STYLES = {
   dark: { empty: "border-white/10 bg-white/5 text-white/25 hover:border-white/20 hover:bg-white/10 hover:text-white/45", filled: "border-emerald-400 bg-emerald-500/90 text-white hover:bg-emerald-500" },
   light: { empty: "border-gray-200 bg-gray-50 text-gray-300 hover:border-gray-300 hover:bg-gray-100 hover:text-gray-500", filled: "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600" },
 };
-function MapLocationPicker({ value, onChange, label, theme = "dark", size = "default", placeholder, muted = false }) {
+function MapLocationPicker({ value, onChange, label, theme = "dark", size = "default", placeholder, muted = false, standby, onStandbyChange, coverage, mutedText, notes, autoOpenKey, hintOverride }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => { if (autoOpenKey) setOpen(true); }, [autoOpenKey]);
   const styles = MAP_PICKER_TRIGGER_STYLES[theme];
   const compact = size === "compact";
   const isField = size === "field";
@@ -459,7 +463,7 @@ function MapLocationPicker({ value, onChange, label, theme = "dark", size = "def
         <button type="button" onClick={() => setOpen(true)}
           className="flex w-full items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-left text-sm outline-none transition hover:border-gray-400 focus:border-gray-400">
           <IconMapPin size={15} className={value ? "shrink-0 text-emerald-500" : "shrink-0 text-gray-300"} />
-          <span className={`min-w-0 flex-1 truncate ${value && !muted ? "text-gray-900" : "text-gray-400"}`}>{value ? value.title : (placeholder ?? `Search for ${label.toLowerCase()}…`)}</span>
+          <span className={`min-w-0 flex-1 truncate ${value && !muted ? "text-gray-900" : "text-gray-400"}`}>{value ? (muted && mutedText ? mutedText : value.title) : (placeholder ?? `Search for ${label.toLowerCase()}…`)}</span>
           <IconChevronRight size={14} className="shrink-0 text-gray-300" />
         </button>
       ) : (
@@ -472,13 +476,40 @@ function MapLocationPicker({ value, onChange, label, theme = "dark", size = "def
         </button>
       )}
       {open && (
-        <MapLocationModal label={label} initial={muted ? null : value} hintTitle={muted ? value?.title : null} theme={theme} onClose={() => setOpen(false)}
-          onSave={(loc) => { onChange(loc); setOpen(false); }} />
+        <MapLocationModal label={label} initial={muted && !notes ? null : value} presetBold={!!notes && muted} hintTitle={hintOverride ?? (muted ? value?.title : null)} theme={theme} onClose={() => setOpen(false)}
+          standby={onStandbyChange ? (standby || "00:00") : undefined} coverage={coverage} notes={notes}
+          onSave={(loc, sb) => { onChange(loc); if (onStandbyChange && sb != null) onStandbyChange(sb); setOpen(false); }} />
       )}
     </>
   );
 }
-function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, onSave }) {
+/* Standby-time editor: hours step by 1, minutes by 15 (wrapping within the hour). Value is "HH:MM". */
+function StandbyStepper({ value, onChange, isLight }) {
+  const [h, m] = (value || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
+  const fmt = (hh, mm) => `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  const btn = `flex h-8 w-8 items-center justify-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-30 ${isLight ? "border-gray-200 bg-white text-gray-600 hover:bg-gray-100" : "border-white/15 text-white/70 hover:bg-white/10"}`;
+  const unit = (val, unitLabel, dec, inc, decOff) => (
+    <div className="flex items-center gap-2">
+      <button type="button" aria-label={`Decrease ${unitLabel}`} disabled={decOff} onClick={dec} className={btn}><IconMinus size={14} /></button>
+      <span className={`min-w-[3.25rem] text-center text-sm font-semibold tabular-nums ${isLight ? "text-gray-900" : "text-white"}`}>{String(val).padStart(2, "0")} <span className={`text-[11px] font-medium ${isLight ? "text-gray-400" : "text-white/40"}`}>{unitLabel}</span></span>
+      <button type="button" aria-label={`Increase ${unitLabel}`} onClick={inc} className={btn}><IconPlus size={14} /></button>
+    </div>
+  );
+  return (
+    <div className={`mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${isLight ? "border-gray-200 bg-gray-50" : "border-white/15 bg-white/5"}`}>
+      <span className={`inline-flex items-center gap-2 text-sm font-semibold ${isLight ? "text-gray-700" : "text-white/80"}`}><IconClock size={15} className="text-[#FACC15]" />Standby Time</span>
+      <div className="flex items-center gap-4">
+        {unit(h, "hr", () => onChange(fmt(Math.max(0, h - 1), m)), () => onChange(fmt(Math.min(23, h + 1), m)), h <= 0)}
+        {unit(m, "min", () => onChange(fmt(h, (m + 45) % 60)), () => onChange(fmt(h, (m + 15) % 60)), false)}
+      </div>
+    </div>
+  );
+}
+/* Deterministic stand-in for geocoding: where a searched address lands on the schematic map (kept off the dead centre so some fall outside a coverage area). */
+function coveragePinFor(title) { const h = hashRouteName(title); return { x: 16 + (h % 68), y: 16 + (Math.floor(h / 7) % 68) }; }
+function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, onSave, standby, coverage, notes, presetBold = false }) {
+  const mapBoxRef = useRef(null);
+  const [standbyValue, setStandbyValue] = useState(standby);
   const [query, setQuery] = useState(initial?.title ?? "");
   const [selected, setSelected] = useState(initial);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -499,7 +530,7 @@ function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, on
   const handleSave = () => {
     if (!canSave) return;
     const base = selected ?? { title: query.trim() || "Dropped pin", address: `Custom pin · ${pin.x.toFixed(0)}%, ${pin.y.toFixed(0)}% on map` };
-    onSave({ ...base, pin });
+    onSave({ ...base, pin }, standbyValue);
   };
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
@@ -515,14 +546,14 @@ function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, on
               <input type="text" value={query}
                 onChange={(e) => { setQuery(e.target.value); setShowSuggestions(true); setSelected(null); }}
                 onFocus={() => setShowSuggestions(true)} placeholder={hintTitle || "Search for a location..."}
-                className={`min-w-0 flex-1 bg-transparent text-sm outline-none ${isLight ? "text-gray-900 placeholder:text-gray-400" : "text-white placeholder:text-white/35"}`} />
+                className={`min-w-0 flex-1 bg-transparent text-sm outline-none ${presetBold && query === initial?.title ? "font-bold" : ""} ${isLight ? "text-gray-900 placeholder:text-gray-400" : "text-white placeholder:text-white/35"}`} />
               <IconSearch size={16} className={isLight ? "text-gray-400" : "text-white/40"} />
             </div>
             {showSuggestions && suggestions.length > 0 && (
               <ul className={`absolute left-0 right-0 top-full z-10 mt-2 max-h-60 overflow-y-auto rounded-xl border shadow-xl ${isLight ? "border-gray-200 bg-white" : "border-white/15 bg-slate-900"}`}>
                 {suggestions.map((loc) => (
                   <li key={`${loc.title}-${loc.address}`}>
-                    <button type="button" onClick={() => { setQuery(loc.title); setSelected(loc); setShowSuggestions(false); setPin({ x: 50, y: 50 }); setPinMoved(false); }}
+                    <button type="button" onClick={() => { setQuery(loc.title); setSelected(loc); setShowSuggestions(false); setPin(coverage ? coveragePinFor(loc.title) : { x: 50, y: 50 }); setPinMoved(false); }}
                       className={`flex w-full gap-3 px-4 py-3 text-left transition ${isLight ? "hover:bg-gray-50" : "hover:bg-white/5"}`}>
                       <IconMapPin size={16} className={`mt-0.5 shrink-0 ${isLight ? "text-gray-400" : "text-white/40"}`} />
                       <div className="min-w-0">
@@ -535,16 +566,34 @@ function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, on
               </ul>
             )}
           </div>
+          {notes && (
+            <div className="mt-3 flex flex-col gap-2">
+              <div className="flex items-start gap-2.5 rounded-lg bg-gray-50 px-3 py-2.5">
+                <IconInfo size={15} className="mt-0.5 shrink-0 text-gray-400" />
+                <p className="text-[12px] leading-snug text-gray-600">{notes[0]}</p>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-lg bg-amber-50 px-3 py-2.5">
+                <IconAlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-500" />
+                <p className="text-[12px] leading-snug text-amber-800">{notes[1]}</p>
+              </div>
+            </div>
+          )}
+          {standbyValue != null && <StandbyStepper value={standbyValue} onChange={setStandbyValue} isLight={isLight} />}
           <div className={`relative mt-4 cursor-crosshair touch-none select-none overflow-hidden rounded-xl border ${isLight ? "border-gray-200" : "border-white/10"}`}
             onPointerDown={(e) => { draggingRef.current = true; e.currentTarget.setPointerCapture(e.pointerId); movePinTo(e); }}
             onPointerMove={(e) => { if (draggingRef.current) movePinTo(e); }}
             onPointerUp={() => { draggingRef.current = false; }}
             onPointerCancel={() => { draggingRef.current = false; }}>
-            <div className="h-52" style={{ backgroundColor: "#eef2f6", backgroundImage: "linear-gradient(rgba(148,163,184,0.2) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.2) 1px, transparent 1px)", backgroundSize: "28px 28px" }} />
+            <div ref={mapBoxRef} className="h-52" style={{ backgroundColor: "#eef2f6", backgroundImage: "linear-gradient(rgba(148,163,184,0.2) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.2) 1px, transparent 1px)", backgroundSize: "28px 28px" }} />
             <div className="pointer-events-none absolute rounded-2xl" style={{ left: "6%", top: "12%", width: "22%", height: "22%", background: "rgba(134,239,172,0.4)" }} />
             <div className="pointer-events-none absolute inset-y-0 right-0" style={{ width: "30%", background: "linear-gradient(200deg, rgba(147,197,253,0.6), rgba(147,197,253,0.15) 70%)", clipPath: "polygon(35% 0, 100% 0, 100% 100%, 0 100%)" }} />
             <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 80 Q35 55 55 45 T100 10" stroke="#FACC15" strokeWidth="1.4" fill="none" /><path d="M0 25 Q30 40 60 65 T100 92" stroke="#cbd5e1" strokeWidth="1" fill="none" /><path d="M20 0 L28 100" stroke="#e2e8f0" strokeWidth="1" fill="none" /></svg>
             <div className={`pointer-events-none absolute inset-0 ${isLight ? "bg-white/10" : "bg-slate-900/30"}`} />
+            {coverage && (
+              <div className="pointer-events-none absolute rounded-full border-2 border-dashed border-orange-400" style={{ left: "50%", top: "50%", height: "76%", aspectRatio: "1", transform: "translate(-50%, -50%)", background: "rgba(251,146,60,0.18)" }}>
+                <span className="absolute left-1/2 top-2 max-w-[80%] -translate-x-1/2 truncate rounded-full bg-orange-500 px-2 py-0.5 text-[10px] font-semibold text-white">{coverage}</span>
+              </div>
+            )}
             <div className="pointer-events-none absolute -translate-x-1/2 -translate-y-full" style={{ left: `${pin.x}%`, top: `${pin.y}%` }}>
               <IconMapPin size={40} className="text-red-500 drop-shadow-lg" style={{ fill: "currentColor" }} />
             </div>
@@ -557,6 +606,13 @@ function MapLocationModal({ label, initial, hintTitle = null, theme, onClose, on
             <p className={`text-sm font-medium ${!selected && !query ? (isLight ? "text-gray-400" : "text-white/40") : (isLight ? "text-gray-900" : "text-white")}`}>{displayLocation.title}</p>
             <p className={`mt-0.5 text-xs ${isLight ? "text-gray-500" : "text-white/45"}`}>{displayLocation.address}</p>
             {pinMoved && <p className={`mt-1 text-[11px] font-medium ${isLight ? "text-emerald-600" : "text-emerald-300"}`}>Pin adjusted manually</p>}
+            {coverage && !notes && !(selected || pinMoved) && <p className="mt-1 text-[11px] font-medium text-orange-600">An address inside the highlighted area can use the fixed fare</p>}
+            {coverage && (selected || pinMoved) && (() => {
+              const r = mapBoxRef.current?.getBoundingClientRect();
+              const w = r?.width || 440, h = r?.height || 208;
+              const inside = Math.hypot(((pin.x - 50) / 100) * w, ((pin.y - 50) / 100) * h) <= 0.38 * h;
+              return <p className={`mt-1 text-[11px] font-semibold ${inside ? "text-emerald-600" : "text-amber-600"}`}>{inside ? "Inside the highlighted area — fixed fare applies" : "Outside the highlighted area — fixed fare may not apply"}</p>;
+            })()}
           </div>
         </div>
         <div className={`grid grid-cols-2 gap-3 border-t p-4 ${isLight ? "border-gray-100" : "border-white/10"}`}>
@@ -3359,7 +3415,24 @@ function itinRowsFromWaypoints(wp, direction, dropoffTime, mode = "airport") {
     { key: "dropoff", label: "End Spot", name: showNames ? wp.dropoff : "", meta: `Drop-off Time ${dropoffTime ?? "—"}`, mapLocation: wp.dropoffMapLocation, icon: IconFlag },
   ];
 }
-function ItinItineraryMap({ rows, zoom }) {
+/* Count field with +/- buttons; the number itself is also typeable (digits only, 0 to max). */
+function CountStepper({ icon: FieldIcon, label, value, onChange, max = 99 }) {
+  const clamp = (n) => Math.min(max, Math.max(0, n));
+  const btn = "flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-600 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-30";
+  return (
+    <div className="flex items-center gap-2.5 rounded-2xl border border-gray-100 bg-white px-4 py-3 shadow-sm sm:px-5">
+      <FieldIcon size={16} className="shrink-0 text-black" />
+      <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-wide text-gray-400">{label}</span>
+      <button type="button" aria-label={`Decrease ${label}`} disabled={value <= 0} onClick={() => onChange(clamp(value - 1))} className={btn}><IconMinus size={15} /></button>
+      <input type="text" inputMode="numeric" value={value} aria-label={label} maxLength={2}
+        onChange={(e) => { const d = e.target.value.replace(/\D/g, ""); onChange(d === "" ? 0 : clamp(parseInt(d, 10))); }}
+        onFocus={(e) => e.target.select()}
+        className="h-9 w-12 rounded-lg border border-transparent bg-transparent text-center text-sm font-bold tabular-nums text-gray-900 outline-none transition hover:border-gray-200 focus:border-gray-400" />
+      <button type="button" aria-label={`Increase ${label}`} disabled={value >= max} onClick={() => onChange(clamp(value + 1))} className={btn}><IconPlus size={15} /></button>
+    </div>
+  );
+}
+function ItinItineraryMap({ rows, zoom, showRoute = false }) {
   const coords = rows.map((r, i) => ({ x: rows.length === 1 ? 50 : 14 + (72 * i) / (rows.length - 1), y: 26 + (hashRouteName(r.name + i) % 46) }));
   return (
     <div className="relative h-full min-h-[420px] overflow-hidden rounded-[28px] border" style={{ borderColor: "rgba(244,166,57,0.22)" }}>
@@ -3369,6 +3442,11 @@ function ItinItineraryMap({ rows, zoom }) {
       <div className="absolute rounded-3xl" style={{ left: "58%", top: "56%", width: "18%", height: "14%", background: "rgba(134,239,172,0.3)" }} />
       <div className="absolute inset-y-0 right-0" style={{ width: "34%", background: "linear-gradient(200deg, rgba(147,197,253,0.55), rgba(147,197,253,0.15) 70%)", clipPath: "polygon(40% 0, 100% 0, 100% 100%, 0 100%)" }} />
       <div className="absolute inset-0 origin-center transition-transform duration-200" style={{ transform: `scale(${zoom})` }}>
+        {showRoute && rows.length > 1 && (
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+            <polyline points={coords.map((c) => `${c.x},${c.y}`).join(" ")} fill="none" stroke="#F97316" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          </svg>
+        )}
         {rows.map((r, i) => {
           const c = coords[i];
           const color = ITIN_PALETTE[i % ITIN_PALETTE.length];
@@ -3417,7 +3495,7 @@ function ItineraryEditorView({ tours, onBack }) {
     </div>
   );
   return (
-    <div className="-m-8 flex min-h-screen flex-col justify-center py-10 sm:py-12" style={{ background: "linear-gradient(135deg, #FFF8F0 0%, #FDF0E4 45%, #EFF6FF 100%)", fontFamily: "'Wix Madefor Display', 'Inter', sans-serif" }}>
+    <div className="-m-8 flex min-h-[1300px] flex-col justify-start py-10 sm:py-12" style={{ background: "linear-gradient(135deg, #FFF8F0 0%, #FDF0E4 45%, #EFF6FF 100%)", fontFamily: "'Wix Madefor Display', 'Inter', sans-serif" }}>
       {itinTab === "Airport Transfer" ? (
         <ItineraryTemplateEditor key="airport" mode="airport" templates={airportTours} tabBar={tabBar} onBack={onBack} />
       ) : itinTab === "Tour Charter" ? (
@@ -3425,6 +3503,7 @@ function ItineraryEditorView({ tours, onBack }) {
       ) : itinTab === "Custom Trip" ? (
         <ItineraryTemplateEditor key="custom" mode="custom" templates={customTours} tabBar={tabBar} onBack={onBack} />
       ) : (<>
+        <div className="h-9" aria-hidden="true" />
         {tabBar}
         <div className="mx-[10%] mt-3 flex min-h-[50vh] flex-col items-center justify-center rounded-[32px] border border-white/50 p-10 text-center shadow-xl" style={{ background: "rgba(255,255,255,0.35)", backdropFilter: "blur(20px)", WebkitBackdropFilter: "blur(20px)" }}>
           <h1 className="text-[30px] font-extrabold tracking-tight" style={{ backgroundImage: ZG_GRADIENT, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}>{itinTab}</h1>
@@ -3476,9 +3555,11 @@ function CharterProductCard({ tour, active, onSelect }) {
 }
 function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
   const modeTitle = ITIN_MODE_TITLES[mode];
-  const [selectedId, setSelectedId] = useState(templates[0]?.id ?? null);
+  /* No Quick Filter item is selected by default: the route starts blank until the user picks one. `tour` is only the data source behind it. */
+  const [selectedId, setSelectedId] = useState(null);
+  const hasSelection = selectedId != null;
   const tour = templates.find((t) => t.id === selectedId) ?? templates[0] ?? null;
-  const [draftWaypoints, setDraftWaypoints] = useState(() => (tour ? structuredClone(tour.waypoints) : null));
+  const [draftWaypoints, setDraftWaypoints] = useState(() => (tour ? { ...emptyWaypoints(), pickupTime: "" } : null));
   const [expanded, setExpanded] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -3495,8 +3576,19 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
    * Changing that destination turns the order into a "Customized Itinerary". */
   const [fixedEnd, setFixedEnd] = useState("dropoff");
   const [customized, setCustomized] = useState(false);
+  /* Custom Trip: "Plan a customized Route" empties the preset Start/End so the user enters both from scratch. */
+  const [freePlan, setFreePlan] = useState(false);
+  /* Airport Transfer takes a flight number instead of a pick-up time. */
+  const [flightNumber, setFlightNumber] = useState("");
+  const [passengers, setPassengers] = useState(0);
+  const [luggage, setLuggage] = useState(0);
+  /* Airport / Custom: the route line and Drop-off Time stay hidden behind "See Route Overview" until clicked, and hide again whenever an address changes. */
+  const [revealedSig, setRevealedSig] = useState(null);
+  /* Custom Trip: picking a Quick Filter route opens the End Spot modal straight away. */
+  const [endPromptKey, setEndPromptKey] = useState(0);
+  const promptEndRef = useRef(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const selectTemplate = (id) => { if (id === tour?.id) setReloadKey((k) => k + 1); else setSelectedId(id); };
+  const selectTemplate = (id) => { if (id === selectedId) setReloadKey((k) => k + 1); else setSelectedId(id); };
   const { regions } = useContext(RegionsCtx);
   const [region, setRegion] = useState("All");
   /* Region filter: charter filters by template region; airport lists the airports as its "regions". */
@@ -3508,7 +3600,7 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
   const changeRegion = (r) => {
     setRegion(r);
     const list = templates.filter((t) => matchesRegion(t, r));
-    if (list.length && !list.some((t) => t.id === selectedId)) setSelectedId(list[0].id);
+    if (!list.some((t) => t.id === selectedId)) setSelectedId(null);
   };
   /* The Quick Filters / Product Catalog row scrolls sideways with no scrollbar: vertical mouse wheel is mapped to horizontal
    * scroll, and the row can be dragged with the mouse (a drag doesn't count as a click on a route). */
@@ -3531,17 +3623,22 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
    * to the Catalog template. */
   useEffect(() => {
     if (!tour) { setDraftWaypoints(null); return; }
-    setDraftWaypoints(structuredClone(tour.waypoints));
-    const d = mode === "airport" ? deriveAirportDirection(tour) : { direction: null, from: null, to: null };
+    /* Pick-up Time starts empty: the user chooses it for this order. */
+    setDraftWaypoints(hasSelection ? { ...structuredClone(tour.waypoints), pickupTime: "" } : { ...emptyWaypoints(), pickupTime: "" });
+    const d = mode === "airport" && hasSelection ? deriveAirportDirection(tour) : { direction: null, from: null, to: null };
     setDirection(d.direction);
     setFromAirport(d.from);
     setToAirport(d.to);
     setConfirmedEnds({ pickup: false, dropoff: false });
-    setSameAsStart(mode === "charter" && !!tour.waypoints.pickup && tour.waypoints.pickup === tour.waypoints.dropoff);
+    setSameAsStart(hasSelection && mode === "charter" && !!tour.waypoints.pickup && tour.waypoints.pickup === tour.waypoints.dropoff);
     setFixedEnd("dropoff");
     setCustomized(false);
+    setFreePlan(!hasSelection);
+    setFlightNumber("");
+    setRevealedSig(null);
+    if (mode === "custom" && promptEndRef.current) { promptEndRef.current = false; setEndPromptKey((k) => k + 1); }
     setExpanded(null);
-  }, [tour?.id, tour?.waypoints, tour?.airport, reloadKey]);
+  }, [tour?.id, tour?.waypoints, tour?.airport, reloadKey, hasSelection]);
 
   const backRow = (
     <div className="mx-[10%] flex flex-wrap items-center justify-between gap-3">
@@ -3588,12 +3685,19 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
   };
   const patchStop = (i, p) => setDraftWaypoints((prev) => ({ ...prev, stopovers: prev.stopovers.map((s, j) => (j === i ? { ...s, ...p } : s)) }));
   const removeStop = (i) => setDraftWaypoints((prev) => ({ ...prev, stopovers: prev.stopovers.filter((_, j) => j !== i) }));
+  /* Custom Trip: stopovers are added/removed freely and edited inline like the Start Spot; any change makes the order a "Customized Itinerary". */
+  const addCustomStop = () => { setDraftWaypoints((prev) => ({ ...prev, stopovers: [...prev.stopovers, { location: "", waitTime: "", mapLocation: null }] })); if (mode === "custom") setCustomized(true); setExpanded(null); };
 
   const liveMetrics = estimateRouteMetrics(draftWaypoints);
   /* Charter durations include standby at stops, so the Catalog template's total is authoritative there. */
-  const routeDurationMins = mode === "charter" ? (tour.routeDurationMins ?? liveMetrics?.durationMins) : (liveMetrics?.durationMins ?? tour.routeDurationMins);
-  const routeDistanceKm = mode === "charter" ? (tour.routeDistanceKm ?? liveMetrics?.distanceKm) : (liveMetrics?.distanceKm ?? tour.routeDistanceKm);
-  const rows = itinRowsFromWaypoints(draftWaypoints, direction, addMinutesToTime(draftWaypoints.pickupTime, routeDurationMins), mode);
+  const routeDurationMins = !hasSelection ? liveMetrics?.durationMins : mode === "charter" ? (tour.routeDurationMins ?? liveMetrics?.durationMins) : (liveMetrics?.durationMins ?? tour.routeDurationMins);
+  const routeDistanceKm = !hasSelection ? liveMetrics?.distanceKm : mode === "charter" ? (tour.routeDistanceKm ?? liveMetrics?.distanceKm) : (liveMetrics?.distanceKm ?? tour.routeDistanceKm);
+  const gated = mode !== "charter";
+  const routeSig = JSON.stringify([draftWaypoints.pickup, draftWaypoints.pickupMapLocation?.title, draftWaypoints.dropoff, draftWaypoints.dropoffMapLocation?.title, draftWaypoints.stopovers.map((x) => [x.location, x.mapLocation?.title])]);
+  const overviewShown = !gated || revealedSig === routeSig;
+  const rows = itinRowsFromWaypoints(draftWaypoints, direction, addMinutesToTime(draftWaypoints.pickupTime, routeDurationMins), mode)
+    .map((r) => (mode === "airport" && r.key === "pickup" ? { ...r, meta: `Flight Number ${flightNumber.trim() || "—"}` } : r))
+    .map((r) => (gated && !overviewShown && r.key === "dropoff" ? { ...r, meta: "Drop-off Time: click See Route Overview on the right" } : r));
 
   const handleSave = () => {
     setSavedFlash(true);
@@ -3633,10 +3737,10 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
             </button>
           )}
           {visibleTemplates.map((t) => {
-            const active = t.id === tour.id && !customized;
+            const active = hasSelection && t.id === tour.id && !customized;
             if (mode === "charter") return <CharterProductCard key={t.id} tour={t} active={active} onSelect={() => setSelectedId(t.id)} />;
             return (
-              <button key={t.id} type="button" role="tab" aria-selected={active} onClick={() => selectTemplate(t.id)} title={`${t.id} · ${t.tripName}`}
+              <button key={t.id} type="button" role="tab" aria-selected={active} onClick={() => { if (mode === "custom") promptEndRef.current = true; selectTemplate(t.id); }} title={`${t.id} · ${t.tripName}`}
                 className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[13px] font-semibold transition ${active ? "text-white shadow" : "bg-white/80 hover:bg-white"}`}
                 style={active ? { background: ZG_GRADIENT } : { color: "rgba(59,30,14,0.7)" }}>
                 {t.tripName}
@@ -3665,14 +3769,23 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
         <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-gray-100 bg-white p-3.5 shadow-sm">
           <div className="flex min-w-0 flex-1 flex-wrap gap-3">
             <MiniDatePicker icon={IconCalendarClock} label="Date" value={scheduledDate} onChange={setScheduledDate} />
+            {mode === "airport" ? (
+              <label className="relative flex min-w-[150px] flex-1 cursor-text items-center gap-2.5 rounded-xl border border-gray-200 bg-white px-5 py-4 transition hover:bg-gray-50 focus-within:border-gray-400">
+                <IconPlane size={16} className="shrink-0 text-black" />
+                <span className="shrink-0 text-xs font-semibold uppercase tracking-wide text-gray-400">Flight Number</span>
+                <input type="text" value={flightNumber} onChange={(e) => setFlightNumber(e.target.value.toUpperCase())} placeholder="e.g. NH 211" maxLength={10} aria-label="Flight Number"
+                  className="ml-auto min-w-0 flex-1 bg-transparent text-right text-sm font-semibold uppercase text-gray-900 outline-none placeholder:font-semibold placeholder:normal-case placeholder:text-gray-400" />
+              </label>
+            ) : (
             <MiniTimePicker icon={IconClock} label="Pick-up Time" value={draftWaypoints.pickupTime} onChange={(t) => patch({ pickupTime: t })}
-              {...(mode === "charter" && (tour.pickupTimeFrom || tour.pickupTimeTo) ? {
+              {...(!hasSelection ? {} : mode === "charter" && (tour.pickupTimeFrom || tour.pickupTimeTo) ? {
                 minTime: tour.pickupTimeFrom ?? "00:00",
                 maxTime: tour.pickupTimeTo ?? "23:45",
               } : mode === "charter" && timeToMins(tour.waypoints.pickupTime) != null ? {
                 minTime: minsToTime(Math.max(0, timeToMins(tour.waypoints.pickupTime) - 60)),
                 maxTime: minsToTime(Math.min(1439, timeToMins(tour.waypoints.pickupTime) + 60)),
               } : {})} />
+            )}
           </div>
         </div>
 
@@ -3682,6 +3795,9 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
           </div>
         )}
 
+        {mode === "airport" && !direction ? (
+          <p className="mt-5 rounded-2xl border border-dashed border-gray-300 bg-white/50 px-4 py-6 text-center text-sm" style={{ color: "rgba(59,30,14,0.55)" }}>Choose From Airport or To Airport to plan your route.</p>
+        ) : (
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
           {/* Left column: itinerary list + save */}
           <div className="flex flex-col gap-3">
@@ -3689,14 +3805,6 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
             <div className="flex items-center justify-between gap-3 rounded-t-2xl border-b border-gray-100 px-4 py-2.5 sm:px-5">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-widest text-gray-400">Route</span>
-                {mode === "charter" && (<>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-semibold text-gray-600">
-                    <IconClock size={12} className="text-gray-400" />Duration <span className="tabular-nums text-gray-900">{formatDuration(routeDurationMins)}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-semibold text-gray-600">
-                    <IconMap size={12} className="text-gray-400" />Distance <span className="tabular-nums text-gray-900">{routeDistanceKm != null ? `${routeDistanceKm} km` : "—"}</span>
-                  </span>
-                </>)}
               </div>
               {mode !== "charter" && (
                 <button type="button" onClick={handleReverse} title="Swap start and end spots (stopovers are reversed too)"
@@ -3710,7 +3818,7 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
               /* Start/end are edited inline (airport dropdown or location modal) and the pick-up time only via the
                * top Pick-up Time picker, so only stopovers expand. */
               /* Charter stopovers are fixed by the product (location and standby time can't be changed). */
-              const expandable = row.key.startsWith("stop-") && mode !== "charter";
+              const expandable = row.key.startsWith("stop-") && mode !== "charter" && mode !== "custom" && mode !== "airport";
               const airportRow = (row.key === "pickup" && direction === "from") || (row.key === "dropoff" && direction === "to");
               const isOpen = expandable && expanded === row.key;
               const isStop = row.key.startsWith("stop-");
@@ -3722,12 +3830,25 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
               const needsExactAddress = mode === "charter"
                 ? !isStop && !mirrorsStart && !!row.name && !confirmedEnds[row.key]
                 : mode === "custom"
-                  ? !isStop && row.key !== fixedEnd && !!row.name && !row.mapLocation
+                  ? !isStop && !!row.name && !confirmedEnds[row.key]
                   : !isStop && !airportRow && !!direction && !!row.name && !row.mapLocation;
               const stopIndex = isStop ? Number(row.key.split("-")[1]) : null;
+              /* Charter / Custom Trip: the Start Spot's "enter your pickup location" prompt lives inside the input as grey text. */
+              const pickupPrompt = row.key === "pickup" && needsExactAddress && mode !== "airport";
+              const destPrompt = row.key === "dropoff" && mode === "airport" && needsExactAddress;
+              const showRed = needsExactAddress && !pickupPrompt && !destPrompt;
+              const freeStop = (mode === "custom" || mode === "airport") && isStop;
               return (
                 <div key={row.key} className={i !== rows.length - 1 ? "border-b border-gray-100" : ""}>
-                  {needsExactAddress && (
+                  {(mode === "custom" || mode === "airport") && row.key === "dropoff" && (
+                    <div className="border-b border-gray-100 px-4 py-2.5 pl-[3.75rem] sm:px-5 sm:pl-[4.25rem]">
+                      <button type="button" onClick={addCustomStop}
+                        className="inline-flex items-center gap-1 text-[13px] font-semibold transition hover:opacity-70" style={{ color: "#EA580C" }}>
+                        <IconPlus size={14} />Add stopover
+                      </button>
+                    </div>
+                  )}
+                  {showRed && (
                     <div className="px-4 pt-4 pl-[3.75rem] sm:px-5 sm:pl-[4.25rem]">
                       <span className="text-[12px] font-medium text-red-500">
                         {row.key === "pickup" ? "Please enter your pickup location." : "Please enter your drop-off location."}
@@ -3737,11 +3858,11 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
                   <div role={expandable ? "button" : undefined} tabIndex={expandable ? 0 : undefined}
                     onClick={() => expandable && setExpanded(isOpen ? null : row.key)}
                     onKeyDown={(e) => { if (expandable && (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); setExpanded(isOpen ? null : row.key); } }}
-                    className={`flex w-full items-center gap-3 px-4 text-left transition sm:gap-4 sm:px-5 ${isStop ? "py-3.5" : needsExactAddress ? "pb-5 pt-2" : "min-h-[88px] py-5"} ${expandable ? "cursor-pointer hover:bg-gray-50/80" : ""}`}>
+                    className={`flex w-full items-center gap-3 px-4 text-left transition sm:gap-4 sm:px-5 ${isStop ? "py-3.5" : showRed ? "pb-5 pt-2" : "min-h-[88px] py-5"} ${expandable ? "cursor-pointer hover:bg-gray-50/80" : ""}`}>
                     {isStop ? (
                       <>
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white" style={{ background: color }}>{i + 1}</span>
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-100 text-gray-500"><row.icon size={16} /></span>
+                        {!freeStop && <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gray-100 text-gray-500"><row.icon size={16} /></span>}
                       </>
                     ) : (
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white" style={{ background: color }}><row.icon size={15} /></span>
@@ -3755,14 +3876,24 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
                           <IconMapPin size={15} className="shrink-0 text-gray-300" />
                           <span className="min-w-0 flex-1 truncate">{draftWaypoints.pickup || "Same as Start Spot"}</span>
                         </div>
-                      ) : !isStop ? (
+                      ) : !isStop || freeStop ? (
                         <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                          <MapLocationPicker theme="light" size="field" label={row.label} placeholder="Please input a location."
+                          <MapLocationPicker theme="light" size="field" label={row.label} placeholder={mode === "custom" && !isStop ? "Please enter a location." : mode === "airport" && row.key === "dropoff" ? "Please enter your destination" : "Please input a location."}
                             muted={needsExactAddress}
+                            {...(mode === "custom" && !isStop && !freePlan && row.key !== "pickup" ? { notes: [
+                              "The current address is the default destination. To adjust it, please enter your preferred address.",
+                              "Drop-offs outside the highlighted area require manual review. The final price will be confirmed afterward.",
+                            ] } : {})}
+                            {...(row.key === "dropoff" && endPromptKey ? { autoOpenKey: endPromptKey } : {})}
+                            {...(mode === "airport" && row.key === "dropoff" && !airportRow ? { hintOverride: "Please enter your destination" } : {})}
+                            {...(pickupPrompt ? { mutedText: "Please enter your pickup location." } : destPrompt ? { mutedText: "Please enter your destination" } : {})}
+                            {...(!isStop && (mode === "custom" && !freePlan && row.key !== "pickup")
+                              ? { coverage: (mode === "custom" ? (row.key === fixedEnd ? tour.waypoints.dropoff : tour.waypoints.pickup) : tour.waypoints[row.key]) || "Fixed-fare area" } : {})}
+                            {...(freeStop ? { standby: draftWaypoints.stopovers[stopIndex].waitTime, onStandbyChange: (v) => { patchStop(stopIndex, { waitTime: v }); if (mode === "custom") setCustomized(true); } } : {})}
                             value={row.mapLocation ?? (row.name ? { title: row.name, address: "" } : null)}
                             onChange={(loc) => {
+                              if (freeStop) { patchStop(stopIndex, { location: loc.title, mapLocation: loc }); if (mode === "custom") setCustomized(true); return; }
                               const mirror = mode === "charter" && sameAsStart && row.key === "pickup";
-                              if (mode === "custom" && row.key === fixedEnd && loc.title !== row.name) setCustomized(true);
                               patch(row.key === "pickup" ? { pickup: loc.title, pickupMapLocation: loc, ...(mirror ? { dropoff: loc.title, dropoffMapLocation: loc } : {}) } : { dropoff: loc.title, dropoffMapLocation: loc });
                               setConfirmedEnds((c) => ({ ...c, [row.key]: true, ...(mirror ? { dropoff: true } : {}) }));
                             }} />
@@ -3791,7 +3922,10 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
                     <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-gray-50 px-2.5 py-1 text-xs font-semibold sm:inline-flex" style={{ color }}>
                       {row.label}
                     </span>
-                    {expandable ? <IconChevronRight size={16} className={`shrink-0 text-gray-300 transition-transform ${isOpen ? "rotate-90" : ""}`} /> : <span className="w-4 shrink-0" aria-hidden="true" />}
+                    {freeStop ? (
+                      <button type="button" title="Remove stopover" aria-label={`Remove ${row.label}`} onClick={(e) => { e.stopPropagation(); removeStop(stopIndex); if (mode === "custom") setCustomized(true); }}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-300 transition hover:bg-red-50 hover:text-red-500"><IconTrash size={14} /></button>
+                    ) : expandable ? <IconChevronRight size={16} className={`shrink-0 text-gray-300 transition-transform ${isOpen ? "rotate-90" : ""}`} /> : <span className="w-4 shrink-0" aria-hidden="true" />}
                   </div>
                   {isOpen && (
                     <div className="flex flex-col gap-3 border-t border-gray-100 bg-gray-50/60 px-4 py-4 sm:px-5">
@@ -3820,6 +3954,9 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
             })}
           </div>
 
+          <CountStepper icon={IconUsers} label="Passenger" value={passengers} onChange={setPassengers} />
+          <CountStepper icon={IconSuitcase} label="Check-in Size Luggage" value={luggage} onChange={setLuggage} />
+
           <button type="button" onClick={handleSave}
             className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15px] font-bold text-white shadow-md transition hover:opacity-90 hover:shadow-lg"
             style={{ background: ZG_GRADIENT }}>
@@ -3831,7 +3968,23 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
           {/* Right column: map */}
         <div className="flex flex-col gap-3 lg:sticky lg:top-6">
           <div className="relative">
-            <ItinItineraryMap rows={rows} zoom={zoom} />
+            <ItinItineraryMap rows={rows} zoom={zoom} showRoute={gated && overviewShown} />
+            {gated && !overviewShown && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center rounded-[28px] bg-gray-200/70">
+                <button type="button" onClick={() => setRevealedSig(routeSig)}
+                  className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-5 text-sm font-bold shadow-lg transition hover:shadow-xl" style={{ color: "#EA580C" }}>
+                  <IconMap size={16} />See Route Overview
+                </button>
+              </div>
+            )}
+            <div className="absolute left-4 top-4 z-20 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-600 shadow-md">
+                <IconClock size={12} className="text-gray-400" />Duration <span className="tabular-nums text-gray-900">{formatDuration(routeDurationMins)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-600 shadow-md">
+                <IconMap size={12} className="text-gray-400" />Distance <span className="tabular-nums text-gray-900">{routeDistanceKm != null ? `${routeDistanceKm} km` : "—"}</span>
+              </span>
+            </div>
             <div className="absolute bottom-4 right-4 flex flex-col overflow-hidden rounded-xl bg-white shadow-lg">
               <button type="button" onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.2).toFixed(1)))} className="flex h-9 w-9 items-center justify-center text-gray-600 transition hover:bg-gray-50"><IconPlus size={15} /></button>
               <div className="h-px bg-gray-100" />
@@ -3841,6 +3994,7 @@ function ItineraryTemplateEditor({ mode, templates, tabBar, onBack }) {
           <p className="px-1 text-center text-xs" style={{ color: "rgba(59,30,14,0.4)" }}>Schematic preview · pins are placed for readability, not to scale</p>
         </div>
         </div>
+        )}
       </div>
     </>);
 }
