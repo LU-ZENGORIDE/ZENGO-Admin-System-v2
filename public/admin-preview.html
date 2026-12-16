@@ -3090,6 +3090,1153 @@ function BookingStopoverPoint({ index, location, waitTime, mapLocation, onLocati
   );
 }
 
+/* ---------------- Orders (prototype of the dispatch system's booking management: list, filters, edit order, order finance) ---------------- */
+const ORDER_VEHICLES = [
+  { model: "Alphard 40", plates: ["足立330あ4785", "足立300い5522"] },
+  { model: "Alphard 30", plates: ["足立300い4881", "足立300い4906", "足立300い4413"] },
+  { model: "Alphard 20", plates: ["足立300い5709"] },
+  { model: "Hiace", plates: ["足立300い4887", "足立300い4886", "足立300い4776", "足立330あ4777", "足立300い5711"] },
+  { model: "Tesla", plates: ["足立300い5292", "足立300い5285"] },
+  { model: "Outsourced Alphard", plates: ["Outsourced Alphard"] },
+  { model: "Outsourced Hiace", plates: ["Outsourced Hiace"] },
+  { model: "Outsourced Other", plates: [] },
+];
+const ORDER_PLATE_MODEL = Object.fromEntries(ORDER_VEHICLES.flatMap((v) => v.plates.map((p) => [p, v.model])));
+const ORDER_ALL_PLATES = ORDER_VEHICLES.flatMap((v) => v.plates);
+/* offDays = requested days off; the picker flags a driver "Off" only when one falls inside the order's dates. */
+const ORDER_DRIVERS = [
+  { name: "王希鵬", days: 32 }, { name: "宋欣遇", days: 32, offDays: ["2026-12-04", "2026-12-24"] }, { name: "鄭利国", days: 27, offDays: ["2026-12-06"] },
+  { name: "王壮", days: 24, offDays: ["2026-12-03", "2026-12-20"] }, { name: "馬建興", days: 22 }, { name: "鄭財発", days: 17 }, { name: "林恒德", days: 14, offDays: ["2026-12-12"] },
+  { name: "張普新", days: 11 }, { name: "黄子毅", days: 9 }, { name: "藤原拓也", days: 5 }, { name: "雷克齐", days: 4 },
+  { name: "李滕", days: 2 }, { name: "韩帆", days: 1 },
+];
+/* Placeholder contact details for the vehicle info card (prototype data, not real numbers). */
+function orderDriverContact(name) {
+  if (!name) return { phone: "—", whatsapp: "—", wechat: "—" };
+  const i = ORDER_DRIVERS.findIndex((d) => d.name === name);
+  const n = String(1001 + (i < 0 ? 99 : i)).slice(-4);
+  return { phone: `080-0000-${n}`, whatsapp: `080-0000-${n}`, wechat: `zengo-driver-${n}` };
+}
+const ORDER_SOURCES = ["Individual", "ZENGO (Website)", "ZENGO", "Rental", "Maintenance", "ETS", "喜木", "先生", "李云博単", "正南株式会社", "ニュータイムズ株式会社", "ドリーム・ジャパン株式会社", "王娜", "韓進", "Tky", "駿途", "安然", "小高"];
+const ORDER_SOURCE_COLORS = ["#64748b", "#f472b6", "#ec4899", "#c4b5fd", "#dc2626", "#f97316", "#86efac", "#22c55e", "#2563eb", "#06b6d4", "#8b5cf6", "#eab308", "#a855f7", "#84cc16", "#16a34a", "#a78bfa", "#3b82f6", "#14b8a6"];
+const orderSourceColor = (s) => ORDER_SOURCE_COLORS[(ORDER_SOURCES.indexOf(s) + ORDER_SOURCE_COLORS.length) % ORDER_SOURCE_COLORS.length];
+const ORDER_COMPANIES = ["ウィナーリンクス株式会社 本社営業所", "大川株式会社", "日本栄進交通株式会社", "株式会社NTC 本社営業所"];
+const ORDER_ACCOUNTANTS = ["藤原拓也", "西野", "马紅健", "瑶", "小卢", "楊勤", "張普新"];
+const ORDER_STATUSES = ["Tentative", "Confirmed", "Cancelled"];
+const ORDER_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const nz = (v) => Number(v) || 0;
+function orderIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function orderDateRange(start, end, rest = []) {
+  const out = [];
+  if (!start) return out;
+  const e = new Date(`${end && end >= start ? end : start}T00:00:00`);
+  for (let d = new Date(`${start}T00:00:00`); d <= e && out.length < 62; d.setDate(d.getDate() + 1)) {
+    const iso = orderIso(d);
+    if (!rest.includes(iso)) out.push(iso);
+  }
+  return out;
+}
+const fmtOrderDate = (iso) => (iso ? iso.replace(/-/g, "/") : "—");
+const orderWeekday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { weekday: "short" });
+function emptyOrderDay(date, base = {}) {
+  return {
+    date, summary: "", fare: null, driver: null, costType: "wage", wage: null, outsourcedFee: null, plate: null,
+    etcCompany: null, etcTravel: null, fuelCost: null, fuelLiters: null,
+    drvAdvCompany: null, drvAdvTravel: null, coAdvCompany: null, coAdvTravel: null,
+    outPayMethod: "", outPayStatus: "", outNotes: "", coReceipts: [], travelReceipts: [],
+    otHours: null, otRateTravel: 5000, otBilling: null, otRateWage: 4000, otWage: null,
+    wageMethod: "fixed", wagePct: 50, bonus: null, ...base,
+  };
+}
+let ORDER_SEQ = 0;
+function mkOrder(o) {
+  ORDER_SEQ += 1;
+  const days = orderDateRange(o.start, o.end ?? o.start).map((date, i) => emptyOrderDay(date, {
+    summary: o.summary ?? "", fare: o.fare ?? null, driver: o.driver ?? null,
+    costType: o.outsourced ? "outsourced" : "wage", wage: o.outsourced ? null : (o.wage ?? null), outsourcedFee: o.outsourced ? (o.wage ?? null) : null,
+    plate: o.plate ?? null, ...(o.dayPatch?.[i] ?? {}),
+  }));
+  return {
+    id: `ord-${String(ORDER_SEQ).padStart(4, "0")}`, name: o.name, source: o.source ?? null, status: o.status ?? "Confirmed", unconfirmed: !!o.unconfirmed,
+    startDate: o.start, endDate: o.end ?? o.start, restDays: [], vehicleModel: o.plate ? ORDER_PLATE_MODEL[o.plate] : (o.model ?? null), plate: o.plate ?? null,
+    company: o.company ?? ORDER_COMPANIES[0], dispatchTime: o.time ?? "", pickup: o.pickup ?? "", dropoff: o.dropoff ?? "", notes: o.notes ?? "",
+    lastEdit: { by: o.by ?? "瑶", at: o.at ?? "2026/12/09 16:01:24" },
+    finance: { owner: "", accountingStatus: "Pending", invoiceStatus: o.invoiceDone ? "Completed" : "Pending", invoiceSentDate: "", paymentMethod: "", paymentDate: "", notes: "" },
+    days,
+  };
+}
+const ORDER_SEED = [
+  mkOrder({ name: "ZG20261120412 Hakone charter", source: "ZENGO (Website)", plate: "足立300い4906", start: "2026-11-20", driver: "鄭利国", fare: 68000, wage: 19300, summary: "Ueno → Hakone → Ueno", invoiceDone: true, time: "08:00", pickup: "Ueno", dropoff: "Ueno" }),
+  mkOrder({ name: "ZG20261128601 Chuo → Narita", source: "ZENGO (Website)", plate: "足立300い4887", start: "2026-11-28", driver: "王壮", fare: 16000, wage: 6000, summary: "Chuo-ku → Narita T1", time: "06:30", pickup: "Chuo-ku", dropoff: "Narita Airport" }),
+  mkOrder({ name: "ETS-261130-TT5 survey", source: "ETS", plate: "足立300い4887", start: "2026-12-01", end: "2026-12-04", driver: "王希鵬", fare: 40000, wage: 18000, summary: "Tokyo city", invoiceDone: true, time: "09:30",
+    dayPatch: [{}, {}, { etcCompany: 1840, fuelCost: 6160 }, { etcCompany: 8240, fuelCost: 7751 }] }),
+  mkOrder({ name: "Three-month inspection (Cluster)", source: "Maintenance", plate: "足立300い4881", start: "2026-12-01", fare: 0 }),
+  mkOrder({ name: "Zheng Ming rental", source: "Rental", plate: "足立300い4413", start: "2026-12-01", end: "2026-12-31", fare: 8000 }),
+  mkOrder({ name: "Shibuya → Narita Aa_小沁", source: "Individual", plate: "足立300い4776", start: "2026-12-01", driver: "宋欣遇", fare: 15000, wage: 6000, invoiceDone: true, summary: "Shibuya → Narita" }),
+  mkOrder({ name: "Itabashi → Haneda CZ648", source: "Individual", plate: "足立330あ4785", start: "2026-12-01", driver: "王壮", fare: 12000, wage: 5400, invoiceDone: true, summary: "Itabashi → Haneda" }),
+  mkOrder({ name: "Greenberg様", source: "ZENGO (Website)", plate: "足立330あ4785", start: "2026-12-01", driver: "王壮", fare: 15000, wage: 4000, summary: "Haneda → Shinjuku" }),
+  mkOrder({ name: "Mt. Fuji day tour → Tokyo", source: "喜木", plate: "足立300い4881", start: "2026-12-02", driver: "王壮", fare: 65000, wage: 26350, summary: "Tokyo → Mt. Fuji → Tokyo", dayPatch: [{ etcCompany: 5320, fuelCost: 6400 }] }),
+  mkOrder({ name: "ZG20261201266 Haneda → Asakusa (English driver)", source: "ZENGO (Website)", plate: "足立330あ4785", start: "2026-12-02", driver: "張普新", fare: 14000, wage: 6100, summary: "Haneda → Asakusa" }),
+  mkOrder({ name: "Tokyo → Izu → Tokyo", source: "ドリーム・ジャパン株式会社", plate: "足立300い4886", start: "2026-12-03", end: "2026-12-04", driver: "馬建興", fare: 70000, wage: 28999, summary: "Tokyo → Izu" }),
+  mkOrder({ name: "Ginza → Narita QR809", source: "正南株式会社", plate: "足立300い4776", start: "2026-12-03", driver: "宋欣遇", fare: 15000, wage: 6000, summary: "Ginza → Narita" }),
+  mkOrder({ name: "Greenberg様 · Hakone", source: "ZENGO (Website)", plate: "Outsourced Alphard", start: "2026-12-04", driver: "李滕", outsourced: true, fare: 90000, wage: 62500, summary: "Tokyo → Hakone → Tokyo" }),
+  mkOrder({ name: "SAL1205VVIP escort", source: "ニュータイムズ株式会社", plate: "足立300い4887", start: "2026-12-05", end: "2026-12-09", driver: "宋欣遇", fare: 85000, wage: 39100, invoiceDone: true, summary: "VVIP escort, Tokyo city" }),
+  mkOrder({ name: "Nikko day tour → Tokyo", source: "喜木", plate: "足立300い4881", start: "2026-12-05", driver: "鄭財発", fare: 60000, wage: 20200, summary: "Tokyo → Nikko → Tokyo" }),
+  mkOrder({ name: "王希鹏 rental + ETC", source: "Rental", plate: "足立330あ4785", start: "2026-12-09", end: "2026-12-18", driver: "王希鵬", fare: 9000, wage: 0, unconfirmed: true }),
+  mkOrder({ name: "Vehicle inspection (Cluster)", source: "Maintenance", plate: "足立300い5709", start: "2026-12-09", fare: 0 }),
+  mkOrder({ name: "日栄トラベル", source: "王娜", plate: "Outsourced Alphard", start: "2026-12-10", end: "2026-12-14", driver: "黄子毅", outsourced: true, fare: 62000, wage: 46400, summary: "Group tour, Tokyo → Miyagi" }),
+  mkOrder({ name: "AG-20261210-JP", source: "正南株式会社", plate: "足立300い4906", start: "2026-12-10", end: "2026-12-11", driver: "林恒德", fare: 55000, wage: 22725 }),
+  mkOrder({ name: "ZS1208FIT charter 6h", source: "ニュータイムズ株式会社", plate: "足立300い5522", start: "2026-12-10", driver: "王壮", fare: 42000, wage: 15700 }),
+  mkOrder({ name: "Haneda pickup (sign board)", source: "ZENGO", plate: "Outsourced Hiace", start: "2026-12-15", driver: "李滕", outsourced: true, fare: 30000, wage: 18000, status: "Tentative", time: "17:40", pickup: "Haneda Airport", dropoff: "The Prince Park Tower Tokyo" }),
+  mkOrder({ name: "Tokyo → Mt. Fuji → Haneda", source: "韓進", plate: "Outsourced Alphard", start: "2026-12-16", driver: "李滕", outsourced: true, fare: 88000, wage: 60000, time: "10:00", pickup: "Tokyo", dropoff: "Haneda Airport (JL089)" }),
+  mkOrder({ name: "Narita T1 → Shibuya", source: "ZENGO", plate: "足立300い4776", start: "2026-12-16", driver: "王壮", fare: 16000, wage: 6000, status: "Tentative", time: "17:40" }),
+  mkOrder({ name: "Shinjuku transfer", source: "先生", plate: "足立330あ4777", start: "2026-12-17", driver: "張普新", fare: 12000, wage: 4500, time: "17:30" }),
+  mkOrder({ name: "Disney → Tokyo Bay", source: "ZENGO", plate: "足立330あ4777", start: "2026-12-18", driver: "張普新", fare: 14000, wage: 5000, time: "13:30" }),
+  mkOrder({ name: "Karuizawa → Matsumoto", source: "李云博単", plate: "足立300い4776", start: "2026-12-19", driver: "林恒德", fare: 48000, wage: 16000, time: "09:00" }),
+  mkOrder({ name: "Naeba ski resort transfer", source: "王娜", plate: "足立300い5711", start: "2026-12-22", driver: "張普新", fare: 58000, wage: 20000, status: "Tentative" }),
+  mkOrder({ name: "王壮 day off", source: null, plate: "足立300い4887", start: "2026-12-20", fare: 0, status: "Confirmed" }),
+];
+const sumDays = (o, f) => o.days.reduce((a, d) => a + f(d), 0);
+const ORDER_AMOUNT_COLUMNS = [
+  { key: "driverPay", label: "Driver Pay", get: (o) => sumDays(o, (d) => (d.costType === "outsourced" ? nz(d.outsourcedFee) : nz(d.wage))) },
+  { key: "etc", label: "ETC", get: (o) => sumDays(o, (d) => nz(d.etcCompany) + nz(d.etcTravel)) },
+  { key: "fuel", label: "Fuel", get: (o) => sumDays(o, (d) => nz(d.fuelCost)) },
+  { key: "price", label: "Order Price", get: (o) => sumDays(o, (d) => nz(d.fare)) },
+  { key: "driverAdv", label: "Driver Advance", get: (o) => sumDays(o, (d) => nz(d.drvAdvCompany) + nz(d.drvAdvTravel)) },
+  { key: "companyAdv", label: "Company Advance", get: (o) => sumDays(o, (d) => nz(d.coAdvCompany) + nz(d.coAdvTravel)) },
+];
+const orderDrivers = (o) => [...new Set(o.days.map((d) => d.driver).filter(Boolean))];
+const orderPlates = (o) => [...new Set([o.plate, ...o.days.map((d) => d.plate)].filter(Boolean))];
+/* Billing = day fare + ETC (travel) + driver advance (travel) + company advance (travel) + overtime billing.
+ * Percentage wage = (billing − driver advances − company spend) × 50 / 60 / 70 %. */
+function orderDayStats(d) {
+  const etcTotal = nz(d.etcCompany) + nz(d.etcTravel);
+  const billing = nz(d.fare) + nz(d.etcTravel) + nz(d.drvAdvTravel) + nz(d.coAdvTravel) + nz(d.otBilling);
+  const drvAdv = nz(d.drvAdvCompany) + nz(d.drvAdvTravel);
+  const spend = nz(d.etcCompany) + nz(d.fuelCost) + nz(d.coAdvCompany) + nz(d.coAdvTravel) + (d.costType === "outsourced" ? nz(d.outsourcedFee) : 0);
+  const baseWage = d.costType === "outsourced" ? 0 : d.wageMethod === "percentage" ? Math.round(Math.max(0, billing - drvAdv - spend) * (nz(d.wagePct) || 50) / 100) : nz(d.wage);
+  const wage = d.costType === "outsourced" ? 0 : baseWage + nz(d.otWage) + nz(d.bonus);
+  return { etcTotal, billing, drvAdv, spend, baseWage, wage, profit: billing - drvAdv - spend - wage, fuelPrice: nz(d.fuelLiters) ? Math.round(nz(d.fuelCost) / nz(d.fuelLiters)) : null };
+}
+/* Dates change → rebuild the day list, keeping days that still exist and seeding new ones from the last day. */
+function withOrderDays(o) {
+  const last = o.days[o.days.length - 1];
+  const seed = last ? { summary: last.summary, fare: last.fare, driver: last.driver, costType: last.costType, wage: last.wage, outsourcedFee: last.outsourcedFee } : {};
+  return { ...o, days: orderDateRange(o.startDate, o.endDate, o.restDays).map((date) => o.days.find((d) => d.date === date) ?? emptyOrderDay(date, { ...seed, plate: o.plate })) };
+}
+function emptyOrder() {
+  const today = orderIso(new Date());
+  return withOrderDays({
+    id: null, name: "", source: null, status: "Tentative", unconfirmed: false, startDate: today, endDate: today, restDays: [],
+    vehicleModel: ORDER_VEHICLES[2].model, plate: ORDER_VEHICLES[2].plates[0], company: "", dispatchTime: "", pickup: "", dropoff: "", notes: "",
+    lastEdit: null, finance: { owner: "", accountingStatus: "Pending", invoiceStatus: "Pending", invoiceSentDate: "", paymentMethod: "", paymentDate: "", notes: "" }, days: [],
+  });
+}
+
+/* ---- small building blocks ---- */
+const ordBox = { borderColor: "var(--border)", background: "var(--bg-card)", color: "var(--text-1)" };
+function OrdNum({ value, onChange, suffix = "JPY", disabled, placeholder, ariaLabel, center }) {
+  return (
+    <div className={`flex items-center rounded-lg border px-3 ${disabled ? "opacity-60" : "focus-within:border-gray-400"}`} style={{ borderColor: "var(--border)", background: disabled ? "var(--bg-subtle)" : "var(--bg-card)" }}>
+      <input type="text" inputMode="decimal" disabled={disabled} aria-label={ariaLabel} value={value ?? ""} placeholder={placeholder}
+        onChange={(e) => { const s = e.target.value.replace(/[^0-9.]/g, ""); onChange(s === "" ? null : Number(s)); }}
+        className={`min-w-0 flex-1 bg-transparent py-2 text-sm tabular-nums outline-none disabled:cursor-not-allowed ${center ? "text-center" : ""}`} style={{ color: "var(--text-1)" }} />
+      {suffix && <span className="ml-2 shrink-0 text-[11px] font-medium" style={{ color: "var(--text-3)" }}>{suffix}</span>}
+    </div>
+  );
+}
+function OrdCard({ label, hint, children, className = "" }) {
+  return (
+    <div className={`rounded-xl border p-3 ${className}`} style={{ borderColor: "var(--border)", background: "var(--bg-subtle)" }}>
+      {label && <p className={fieldLabel} style={{ color: "var(--text-3)" }}>{label}</p>}
+      {children}
+      {hint && <p className="mt-1.5 text-[11px] leading-snug" style={{ color: "var(--text-3)" }}>{hint}</p>}
+    </div>
+  );
+}
+function OrdGroup({ title, children }) {
+  return (
+    <fieldset className="rounded-xl border px-3 pb-3 pt-1" style={{ borderColor: "var(--border)" }}>
+      <legend className="px-1.5 text-xs font-bold" style={{ color: "var(--text-1)" }}>{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+function OrdLabel({ children }) { return <p className="mb-1 text-[11px] font-semibold" style={{ color: "var(--text-3)" }}>{children}</p>; }
+function OrdPickButton({ value, placeholder, onClick, dot }) {
+  return (
+    <button type="button" onClick={onClick} className="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition hover:border-gray-400" style={ordBox}>
+      {dot && value && <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: dot }} />}
+      <span className={`min-w-0 flex-1 truncate ${value ? "" : "opacity-50"}`}>{value ? `${value} · click to change` : placeholder}</span>
+      <IconChevronRight size={14} className="shrink-0 opacity-40" />
+    </button>
+  );
+}
+function OrderInvoiceBadge({ status }) {
+  const done = status === "Completed";
+  return <span className={`inline-flex whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${done ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" : "bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-300"}`}>{done ? "Completed" : "Pending"}</span>;
+}
+function OrderPickerShell({ title, hint, query, setQuery, placeholder, onClose, children, bottom }) {
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className="flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl shadow-2xl" style={{ background: "var(--bg-card)" }}>
+        <div className="flex items-center justify-between border-b px-6 py-4" style={{ borderColor: "var(--border)" }}>
+          <h2 className="text-base font-bold" style={{ color: "var(--text-1)" }}>{title}</h2>
+          <button type="button" onClick={onClose} className="rounded-lg p-1.5 transition hover:bg-black/5" style={{ color: "var(--text-3)" }}><IconX size={18} /></button>
+        </div>
+        <div className="flex flex-col gap-3 overflow-y-auto px-6 py-5">
+          {hint && <div className="text-xs leading-relaxed" style={{ color: "var(--text-3)" }}>{hint}</div>}
+          <div className="relative">
+            <IconSearch size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" style={{ color: "var(--text-3)" }} />
+            <input autoFocus type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={placeholder}
+              className="h-10 w-full rounded-lg border pl-9 pr-3 text-sm outline-none focus:border-gray-400" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)", color: "var(--text-1)" }} />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{children}</div>
+          {bottom && <div className="mt-1 flex flex-col gap-3 border-t pt-4" style={{ borderColor: "var(--border)" }}>{bottom}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+/* Free-text "add a new one" row shared by the source and driver pickers. */
+function OrderPickerManual({ placeholder, buttonLabel, onSubmit }) {
+  const [text, setText] = useState("");
+  const submit = () => { if (text.trim()) onSubmit(text.trim()); };
+  return (
+    <div className="flex gap-2">
+      <input type="text" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") submit(); }} placeholder={placeholder} className={fieldBox} style={ordBox} />
+      <button type="button" disabled={!text.trim()} onClick={submit} className="shrink-0 rounded-lg bg-[#FACC15] px-4 text-sm font-semibold text-[#121621] transition hover:bg-[#eab308] disabled:cursor-not-allowed disabled:opacity-40">{buttonLabel}</button>
+    </div>
+  );
+}
+const pickCardCls = (on) => `relative rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-[#121621] ring-1 ring-[#121621]" : "hover:border-gray-400"}`;
+const pickCardStyle = (on) => (on ? { background: "rgba(250,204,21,0.12)" } : { borderColor: "var(--border)", background: "var(--bg-card)" });
+/* mode "filter": All sources / Not set; mode "form": Not set. Single choice — picking closes the dialog. */
+function OrderSourcePicker({ orders, value, mode = "form", onChange, onClose }) {
+  const [query, setQuery] = useState("");
+  const counts = useMemo(() => { const c = {}; orders.forEach((o) => { if (o.source && o.status !== "Cancelled") c[o.source] = (c[o.source] ?? 0) + 1; }); return c; }, [orders]);
+  const all = [...new Set([...ORDER_SOURCES, ...Object.keys(counts)])];
+  const list = all.filter((s) => s.toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0) || a.localeCompare(b));
+  const pick = (s) => { onChange(s); onClose(); };
+  const outline = "rounded-lg border px-3 py-1.5 text-sm font-medium transition hover:bg-black/5";
+  return (
+    <OrderPickerShell title="Choose Source" query={query} setQuery={setQuery} placeholder="Search source name" onClose={onClose}
+      hint="Sorted by order count, most-used sources first. Cancelled orders are not counted; ties are sorted by name."
+      bottom={(<>
+        <OrderPickerManual placeholder="Enter a new source" buttonLabel="Choose" onSubmit={pick} />
+        <div className="flex flex-wrap gap-2">
+          {mode === "filter" && <button type="button" onClick={() => pick(null)} className={outline} style={value == null ? { borderColor: "#121621", color: "var(--text-1)" } : { borderColor: "var(--border)", color: "var(--text-2)" }}>All sources</button>}
+          <button type="button" onClick={() => pick(mode === "filter" ? "__none__" : null)} className={outline} style={(mode === "filter" ? value === "__none__" : !value) ? { borderColor: "#121621", color: "var(--text-1)" } : { borderColor: "var(--border)", color: "var(--text-2)" }}>Not set</button>
+        </div>
+      </>)}>
+      {list.map((s) => {
+        const on = value === s;
+        return (
+          <button key={s} type="button" onClick={() => pick(s)} className={pickCardCls(on)} style={pickCardStyle(on)}>
+            <span className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--text-1)" }}><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: orderSourceColor(s) }} /><span className="truncate">{s}</span></span>
+            <span className="mt-0.5 block pl-[18px] text-[11px]" style={{ color: "var(--text-3)" }}>{counts[s] ?? 0} orders</span>
+          </button>
+        );
+      })}
+      {list.length === 0 && <p className="col-span-full py-6 text-center text-sm" style={{ color: "var(--text-3)" }}>No matching sources.</p>}
+    </OrderPickerShell>
+  );
+}
+/* dates = the service dates the pick applies to; a driver whose requested day off falls on one of them is tagged "Off". */
+function OrderDriverPicker({ value, dates = [], onChange, onClose }) {
+  const [query, setQuery] = useState("");
+  const list = ORDER_DRIVERS.filter((d) => d.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const pick = (name) => { onChange(name); onClose(); };
+  return (
+    <OrderPickerShell title="Assign Driver" query={query} setQuery={setQuery} placeholder="Search driver name" onClose={onClose}
+      hint={(<><p>Sorted by working days last month + this month (several orders on one day count once); ties are sorted by name.</p><p className="mt-1">Counted by service date from each day's finance record; days off, cancelled orders and future dates are excluded. Not proof of attendance.</p></>)}
+      bottom={(<>
+        <OrderPickerManual placeholder="Enter a new driver" buttonLabel="Assign" onSubmit={pick} />
+        <div><button type="button" onClick={() => pick(null)} className="rounded-lg border px-3 py-1.5 text-sm font-medium transition hover:bg-black/5" style={!value ? { borderColor: "#121621", color: "var(--text-1)" } : { borderColor: "var(--border)", color: "var(--text-2)" }}>Unassigned</button></div>
+      </>)}>
+      {list.map((d) => {
+        const on = value === d.name;
+        const offHits = (d.offDays ?? []).filter((x) => dates.includes(x));
+        return (
+          <button key={d.name} type="button" onClick={() => pick(d.name)} className={pickCardCls(on)} style={pickCardStyle(on)}>
+            <span className="block text-sm font-bold" style={{ color: "var(--text-1)" }}>{d.name}</span>
+            <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-3)" }}>Last + this month · {d.days} days</span>
+            {offHits.length > 0 && <span title={`Requested day off: ${offHits.join(", ")}`} className="absolute bottom-2.5 right-2.5 cursor-help text-[11px] font-bold text-red-500">Off</span>}
+          </button>
+        );
+      })}
+    </OrderPickerShell>
+  );
+}
+function OrderFlash({ text }) {
+  if (!text) return null;
+  return <div className="pointer-events-none fixed bottom-6 left-1/2 z-[130] -translate-x-1/2 rounded-full bg-[#121621] px-4 py-2 text-xs font-semibold text-white shadow-lg">{text}</div>;
+}
+function useOrderFlash() {
+  const [flash, setFlash] = useState("");
+  const timer = useRef(null);
+  const show = (t) => { setFlash(t); clearTimeout(timer.current); timer.current = setTimeout(() => setFlash(""), 2200); };
+  return [flash, show];
+}
+
+/* ---- list page ---- */
+const linkCls = "text-left font-semibold text-blue-600 hover:underline dark:text-blue-400";
+function OrdersView({ store }) {
+  const { orders, status } = store;
+  const [year, setYear] = useState(2026);
+  const [month, setMonth] = useState(12);
+  const [date, setDate] = useState(null);
+  const [plateFilter, setPlateFilter] = useState("all");
+  const [driverFilter, setDriverFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState(null);
+  const [companyFilter, setCompanyFilter] = useState("all");
+  const [visibleAmounts, setVisibleAmounts] = useState({ driverPay: true });
+  const [amountMenuOpen, setAmountMenuOpen] = useState(false);
+  const [dateOpen, setDateOpen] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [financeId, setFinanceId] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [vehicleCard, setVehicleCard] = useState(null);
+  const [driverPickFor, setDriverPickFor] = useState(null);
+  const [invoiceFor, setInvoiceFor] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [flash, showFlash] = useOrderFlash();
+
+  const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
+  const monthEnd = orderIso(new Date(year, month, 0));
+  const filtered = useMemo(() => orders.filter((o) => {
+    if (date ? !(o.startDate <= date && o.endDate >= date) : !(o.startDate <= monthEnd && o.endDate >= monthStart)) return false;
+    if (plateFilter === "__none__" ? orderPlates(o).length > 0 : plateFilter !== "all" && !orderPlates(o).includes(plateFilter)) return false;
+    if (driverFilter === "__none__" ? orderDrivers(o).length > 0 : driverFilter !== "all" && !orderDrivers(o).includes(driverFilter)) return false;
+    if (sourceFilter === "__none__" ? !!o.source : sourceFilter != null && o.source !== sourceFilter) return false;
+    if (companyFilter !== "all" && o.company !== companyFilter) return false;
+    return true;
+  }).sort((a, b) => a.startDate.localeCompare(b.startDate) || a.id.localeCompare(b.id)), [orders, date, monthStart, monthEnd, plateFilter, driverFilter, sourceFilter, companyFilter]);
+
+  const amountCols = ORDER_AMOUNT_COLUMNS.filter((c) => visibleAmounts[c.key]);
+  const jumpTo = (offset) => {
+    const d = new Date(); d.setDate(d.getDate() + offset);
+    setYear(d.getFullYear()); setMonth(d.getMonth() + 1); setDate(orderIso(d));
+  };
+  const todayIso = orderIso(new Date());
+  const tomorrowIso = (() => { const d = new Date(); d.setDate(d.getDate() + 1); return orderIso(d); })();
+  const stamp = () => ({ by: "小卢", at: new Date().toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(/-/g, "/") });
+  const persist = async (list, message) => {
+    try { for (const o of list) await store.save(o); if (message) showFlash(message); return true; }
+    catch (e) { showFlash(e?.code === "quota_exceeded" ? "The order database is full — delete some orders first" : `Couldn't save: ${e?.message || "please try again"}`); return false; }
+  };
+  const saveOrder = async (o) => {
+    const isNew = !o.id;
+    const ok = await persist([{ ...o, id: o.id ?? `ord-${Date.now().toString(36)}`, lastEdit: stamp() }], isNew ? "Order created" : "Order saved");
+    if (ok) setEditing(null);
+  };
+  const deleteOrder = async (o) => {
+    try { await store.remove(o.id); showFlash("Order deleted"); } catch (e) { showFlash(`Couldn't delete: ${e?.message || "please try again"}`); }
+    setDeleteTarget(null); setEditing(null);
+  };
+  const financeOrder = orders.find((o) => o.id === financeId) ?? null;
+  const sourceLabel = sourceFilter == null ? "All sources · click to choose" : sourceFilter === "__none__" ? "Not set · click to choose" : `${sourceFilter} · click to choose`;
+  const statusNote = { loading: "Loading saved orders…", slow: "Can't reach saved orders yet — showing what has loaded", live: "Saved automatically", error: "Saved orders couldn't load — changes may not be saved", local: "Preview mode — changes in this view aren't saved" }[status];
+
+  const pillSelect = (active) => `cursor-pointer appearance-none rounded-full py-1.5 pl-3 pr-8 text-xs font-semibold outline-none transition ${active ? "bg-[#121621] text-white" : "hover:bg-black/10"}`;
+  const pillStyle = (active) => (active ? {} : { background: "var(--bg-subtle)", color: "var(--text-2)" });
+  const divider = <div className="h-6 w-px" style={{ background: "var(--border)" }} />;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end justify-between gap-5">
+        <div>
+          <h1 className="text-[26px] font-bold tracking-tight" style={{ color: "var(--text-1)" }}>Orders</h1>
+          <p className="mt-1.5 text-sm" style={{ color: "var(--text-3)" }}>
+            {filtered.length} orders · {date ? fmtOrderDate(date) : `${ORDER_MONTHS[month - 1]} ${year}`}
+            <span className={`ml-2 text-xs ${status === "error" || status === "slow" ? "text-amber-600" : ""}`}>· {statusNote}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setImportOpen(true)}
+            className="inline-flex h-[38px] items-center gap-2 rounded-lg border px-4 text-sm font-semibold transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-1)", background: "var(--bg-card)" }}>
+            <IconClipboard size={16} /> Batch Import
+          </button>
+          <button type="button" onClick={() => setEditing("new")}
+            className="inline-flex h-[38px] items-center gap-2 rounded-lg bg-[#FACC15] px-[18px] text-sm font-semibold text-[#121621] transition hover:bg-[#eab308]">
+            <IconPlus size={16} /> New Order
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border p-3.5 shadow-sm" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+        <div className="inline-flex items-center gap-1 rounded-full p-1" style={{ background: "var(--bg-subtle)" }}>
+          {[["Today", 0, todayIso], ["Tomorrow", 1, tomorrowIso]].map(([label, off, iso]) => (
+            <button key={label} type="button" onClick={() => (date === iso ? setDate(null) : jumpTo(off))}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${date === iso ? "bg-[#121621] text-white" : "hover:bg-black/5"}`} style={date === iso ? {} : { color: "var(--text-2)" }}>{label}</button>
+          ))}
+        </div>
+        {divider}
+        <div className="relative">
+          <button type="button" onClick={() => setDateOpen((v) => !v)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${date ? "bg-[#121621] text-white" : "hover:bg-black/10"}`} style={pillStyle(!!date)}>
+            <IconCalendarClock size={14} /> {date ?? "All dates"} <IconChevronDown size={14} />
+          </button>
+          {dateOpen && <OrderDatePopover year={year} month={month} value={date} onPick={(iso) => { setDate(iso); setDateOpen(false); }} onClose={() => setDateOpen(false)} />}
+        </div>
+        <div className="relative">
+          <select value={plateFilter} onChange={(e) => setPlateFilter(e.target.value)} aria-label="Plate number" className={pillSelect(plateFilter !== "all")} style={pillStyle(plateFilter !== "all")}>
+            <option value="all">All plates</option>
+            {ORDER_ALL_PLATES.map((p) => <option key={p} value={p}>{p}</option>)}
+            <option value="__none__">No plate assigned</option>
+          </select>
+          <IconChevronDown size={13} className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 ${plateFilter !== "all" ? "text-white" : "text-gray-400"}`} />
+        </div>
+        <div className="relative">
+          <select value={driverFilter} onChange={(e) => setDriverFilter(e.target.value)} aria-label="Driver" className={pillSelect(driverFilter !== "all")} style={pillStyle(driverFilter !== "all")}>
+            <option value="all">All drivers</option>
+            {ORDER_DRIVERS.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+            <option value="__none__">No driver assigned</option>
+          </select>
+          <IconChevronDown size={13} className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 ${driverFilter !== "all" ? "text-white" : "text-gray-400"}`} />
+        </div>
+        <button type="button" onClick={() => setSourceOpen(true)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${sourceFilter != null ? "bg-[#121621] text-white" : "hover:bg-black/10"}`} style={pillStyle(sourceFilter != null)}>
+          {sourceLabel} <IconChevronDown size={14} />
+        </button>
+        <div className="relative">
+          <select value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)} aria-label="Company" className={`${pillSelect(companyFilter !== "all")} max-w-[220px] truncate`} style={pillStyle(companyFilter !== "all")}>
+            <option value="all">All companies</option>
+            {ORDER_COMPANIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <IconChevronDown size={13} className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 ${companyFilter !== "all" ? "text-white" : "text-gray-400"}`} />
+        </div>
+        {divider}
+        <div className="relative">
+          <button type="button" onClick={() => setAmountMenuOpen((v) => !v)} className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition hover:bg-black/10" style={{ background: "var(--bg-subtle)", color: "var(--text-2)" }}>
+            <IconSliders size={14} /> Amount columns {amountCols.length}/{ORDER_AMOUNT_COLUMNS.length} <IconChevronDown size={14} />
+          </button>
+          {amountMenuOpen && (<>
+            <div className="fixed inset-0 z-10" onClick={() => setAmountMenuOpen(false)} />
+            <div className="absolute left-0 top-full z-20 mt-1.5 w-48 rounded-lg border p-1.5 shadow-lg" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+              {ORDER_AMOUNT_COLUMNS.map((c) => (
+                <label key={c.key} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-black/5" style={{ color: "var(--text-2)" }}>
+                  <input type="checkbox" checked={!!visibleAmounts[c.key]} onChange={() => setVisibleAmounts((p) => ({ ...p, [c.key]: !p[c.key] }))} /> {c.label}
+                </label>
+              ))}
+            </div>
+          </>)}
+        </div>
+        <span className="ml-auto text-xs tabular-nums" style={{ color: "var(--text-3)" }}>{filtered.length} orders</span>
+      </div>
+
+      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+        <div className="relative shrink-0">
+          <select value={year} onChange={(e) => { setYear(Number(e.target.value)); setDate(null); }} aria-label="Year" className="cursor-pointer appearance-none rounded-full border py-1.5 pl-3.5 pr-8 text-xs font-bold outline-none" style={ordBox}>
+            {[2025, 2026, 2027].map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+          <IconChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+        </div>
+        {ORDER_MONTHS.map((m, i) => (
+          <button key={m} type="button" onClick={() => { setMonth(i + 1); setDate(null); }}
+            className={`min-w-[64px] shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${month === i + 1 ? "border-[#121621] bg-[#121621] text-white" : "hover:bg-black/5"}`}
+            style={month === i + 1 ? {} : { borderColor: "var(--border)", background: "var(--bg-card)", color: "var(--text-2)" }}>{m}</button>
+        ))}
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border shadow-sm" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+        <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+          <thead>
+            <tr className="border-b" style={{ borderColor: "var(--border-soft)", background: "var(--bg-subtle)" }}>
+              {["Service Date", "Booking", "Source", "Vehicle", "Driver"].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2.5 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-3)" }}>{h}</th>)}
+              {amountCols.map((c) => <th key={c.key} className="whitespace-nowrap px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-3)" }}>{c.label}</th>)}
+              <th className="whitespace-nowrap px-4 py-2.5 text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-3)" }}>Invoice</th>
+              <th className="whitespace-nowrap px-4 py-2.5 text-right text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-3)" }}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.length === 0 ? (
+              <tr><td colSpan={7 + amountCols.length} className="px-4 py-14 text-center" style={{ color: "var(--text-3)" }}>{status === "loading" ? "Loading orders…" : date ? "No bookings on this date" : "No bookings this month"}</td></tr>
+            ) : filtered.map((o) => {
+              const drivers = orderDrivers(o);
+              const outsourced = o.days.some((d) => d.costType === "outsourced" && d.driver);
+              return (
+                <tr key={o.id} className="border-b transition hover:bg-black/[0.02]" style={{ borderColor: "var(--border-soft)" }}>
+                  <td className="whitespace-nowrap px-4 py-3 align-top tabular-nums" style={{ color: "var(--text-2)" }}>
+                    <DebugField model="orders" field="start_date / end_date">{fmtOrderDate(o.startDate)}{o.endDate !== o.startDate && <span style={{ color: "var(--text-3)" }}> ～ {fmtOrderDate(o.endDate)}</span>}</DebugField>
+                  </td>
+                  <td className="max-w-[300px] px-4 py-3 align-top">
+                    <DebugField model="orders" field="name">
+                      <button type="button" onClick={() => setEditing(o)} className={linkCls}>{o.name || "Untitled order"}</button>
+                      {(o.unconfirmed || o.status !== "Confirmed") && (
+                        <span className="mt-1 flex flex-wrap gap-1">
+                          {o.unconfirmed && <span className="rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">Unconfirmed</span>}
+                          {o.status === "Tentative" && <span className="rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">Tentative</span>}
+                          {o.status === "Cancelled" && <span className="rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold text-gray-500">Cancelled</span>}
+                        </span>
+                      )}
+                    </DebugField>
+                  </td>
+                  <td className="px-4 py-3 align-top">
+                    {o.source ? <span className="inline-flex items-center gap-1.5 whitespace-nowrap" style={{ color: "var(--text-2)" }}><span className="h-2 w-2 rounded-full" style={{ background: orderSourceColor(o.source) }} />{o.source}</span> : <span style={{ color: "var(--text-3)" }}>Not set</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 align-top">
+                    <button type="button" onClick={() => setVehicleCard(o)} className="text-left">
+                      <span className="block font-medium text-blue-600 hover:underline dark:text-blue-400">{o.vehicleModel ?? "—"}</span>
+                      <span className="mono block text-[11px]" style={{ color: "var(--text-3)" }}>{o.plate ?? "No plate"}</span>
+                    </button>
+                  </td>
+                  <td className="px-4 py-3 align-top">
+                    <button type="button" onClick={() => setDriverPickFor(o)} className="inline-flex flex-wrap items-center gap-1.5 text-left">
+                      {outsourced && <span className="rounded bg-orange-100 px-1 py-0.5 text-[10px] font-bold text-orange-700">Outsourced</span>}
+                      {drivers.length ? <span className="text-blue-600 hover:underline dark:text-blue-400">{drivers.join("、")}</span> : <span className="text-blue-600/70 hover:underline">Unassigned</span>}
+                    </button>
+                  </td>
+                  {amountCols.map((c) => <td key={c.key} className="whitespace-nowrap px-4 py-3 text-right align-top font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>{formatPrice(c.get(o))}</td>)}
+                  <td className="px-4 py-3 align-top"><button type="button" title="Change invoice status" onClick={() => setInvoiceFor(o)} className="transition hover:opacity-75"><OrderInvoiceBadge status={o.finance.invoiceStatus} /></button></td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right align-top">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button type="button" onClick={() => setFinanceId(o.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#FACC15] bg-[#FACC15]/15 px-2.5 py-1 text-xs font-semibold text-[#121621] transition hover:bg-[#FACC15]/30 dark:text-[#FACC15]"><IconDollar size={12} />Finance</button>
+                      <button type="button" onClick={() => setDeleteTarget(o)} title="Delete order" className="rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold text-red-600 transition hover:bg-red-50 dark:border-red-500/30 dark:hover:bg-red-500/10">Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {sourceOpen && <OrderSourcePicker orders={orders} value={sourceFilter} mode="filter" onChange={setSourceFilter} onClose={() => setSourceOpen(false)} />}
+      {vehicleCard && <OrderVehicleCard order={vehicleCard} onClose={() => setVehicleCard(null)} onFlash={showFlash} />}
+      {driverPickFor && (
+        <OrderDriverPicker value={orderDrivers(driverPickFor)[0] ?? null} dates={driverPickFor.days.map((d) => d.date)} onClose={() => setDriverPickFor(null)}
+          onChange={(name) => persist([{ ...driverPickFor, days: driverPickFor.days.map((d) => ({ ...d, driver: name })), lastEdit: stamp() }], name ? `Assigned ${name}` : "Driver cleared")} />
+      )}
+      {invoiceFor && (
+        <OrderInvoiceDialog order={invoiceFor} orders={orders} onClose={() => setInvoiceFor(null)}
+          onConfirm={async (list, target) => { setInvoiceFor(null); await persist(list.map((o) => ({ ...o, finance: { ...o.finance, invoiceStatus: target } })), `${list.length} order${list.length === 1 ? "" : "s"} set to ${target}`); }} />
+      )}
+      {importOpen && (
+        <OrderBatchImportModal orders={orders} onClose={() => setImportOpen(false)}
+          onCreate={async (list) => { if (await persist(list.map((o) => ({ ...o, lastEdit: stamp() })), `${list.length} order${list.length === 1 ? "" : "s"} created`)) setImportOpen(false); }} />
+      )}
+      {editing && (
+        <OrderEditModal order={editing === "new" ? emptyOrder() : editing} isNew={editing === "new"} orders={orders}
+          onClose={() => setEditing(null)} onSave={saveOrder} onDelete={() => setDeleteTarget(editing)} />
+      )}
+      {financeOrder && (
+        <OrderFinanceModal order={financeOrder} onClose={() => setFinanceId(null)} onFlash={showFlash}
+          onSave={async (o) => { if (await persist([o], "Finance data saved")) setFinanceId(null); }} />
+      )}
+      {deleteTarget && <OrderDeleteDialog order={deleteTarget} onCancel={() => setDeleteTarget(null)} onConfirm={() => deleteOrder(deleteTarget)} />}
+      <OrderFlash text={flash} />
+    </div>
+  );
+}
+function OrderDatePopover({ year, month, value, onPick, onClose }) {
+  const first = new Date(year, month - 1, 1).getDay();
+  const count = new Date(year, month, 0).getDate();
+  const cells = [...Array(first).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
+  return (
+    <>
+      <div className="fixed inset-0 z-20" onClick={onClose} />
+      <div className="absolute left-0 top-full z-30 mt-1.5 w-72 rounded-xl border p-3 shadow-xl" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+        <div className="mb-2 flex items-center justify-between">
+          <p className="text-sm font-bold" style={{ color: "var(--text-1)" }}>{year}-{String(month).padStart(2, "0")} · Pick a date</p>
+          <button type="button" onClick={onClose} className="rounded-lg p-1 transition hover:bg-black/5" style={{ color: "var(--text-3)" }}><IconX size={14} /></button>
+        </div>
+        <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold" style={{ color: "var(--text-3)" }}>{["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((d) => <span key={d}>{d}</span>)}</div>
+        <div className="mt-1 grid grid-cols-7 gap-1">
+          {cells.map((d, i) => {
+            if (d === null) return <span key={i} />;
+            const iso = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+            const on = value === iso;
+            return <button key={i} type="button" onClick={() => onPick(iso)} className={`h-8 rounded-lg border text-xs font-medium transition ${on ? "border-[#121621] bg-[#121621] text-white" : "hover:bg-black/5"}`} style={on ? {} : { borderColor: "var(--border)", color: "var(--text-1)" }}>{d}</button>;
+          })}
+        </div>
+        <button type="button" onClick={() => onPick(null)} className="mt-3 rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>All dates</button>
+      </div>
+    </>
+  );
+}
+function OrderSmallDialog({ title, subtitle, icon, onClose, children, footer, maxWidth = "max-w-lg" }) {
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className={`w-full ${maxWidth} overflow-hidden rounded-2xl shadow-2xl`} style={{ background: "var(--bg-card)" }}>
+        <div className="flex items-start justify-between gap-3 border-b px-5 py-4" style={{ borderColor: "var(--border)" }}>
+          <div className="flex min-w-0 items-start gap-3">
+            {icon}
+            <div className="min-w-0">
+              <h2 className="text-base font-bold" style={{ color: "var(--text-1)" }}>{title}</h2>
+              {subtitle && <p className="mt-0.5 truncate text-xs" style={{ color: "var(--text-3)" }}>{subtitle}</p>}
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg p-1.5 transition hover:bg-black/5" style={{ color: "var(--text-3)" }}><IconX size={18} /></button>
+        </div>
+        <div className="px-5 py-4">{children}</div>
+        {footer && <div className="flex items-center justify-end gap-3 border-t px-5 py-3.5" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)" }}>{footer}</div>}
+      </div>
+    </div>
+  );
+}
+function OrderVehicleCard({ order, onClose, onFlash }) {
+  const drivers = orderDrivers(order);
+  const contact = orderDriverContact(drivers[0]);
+  const rows = [
+    ["Service Date", `${order.startDate}${order.endDate !== order.startDate ? ` ～ ${order.endDate}` : ""}`],
+    ["Vehicle", order.vehicleModel ?? "—"], ["Plate Number", order.plate ?? "—"], ["Driver", drivers.join("、") || "Unassigned"],
+    ["Mobile", contact.phone], ["WhatsApp", contact.whatsapp], ["WeChat", contact.wechat],
+  ];
+  const copy = () => {
+    const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
+    (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(() => onFlash("Vehicle info copied"), () => onFlash("Couldn't copy — select the text instead"));
+  };
+  return (
+    <OrderSmallDialog title={order.vehicleModel ?? "Vehicle"} subtitle={order.lastEdit ? `Last edited by ${order.lastEdit.by} · ${order.lastEdit.at} (JST)` : null} onClose={onClose}>
+      <div className="mb-3 flex justify-end -mt-1">
+        <button type="button" onClick={copy} className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Copy info</button>
+      </div>
+      <div className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)" }}>
+        {rows.map(([k, v], i) => (
+          <div key={k} className={`grid grid-cols-[120px_1fr] gap-3 px-4 py-2.5 text-sm ${i ? "border-t" : ""}`} style={{ borderColor: "var(--border-soft)" }}>
+            <span style={{ color: "var(--text-3)" }}>{k}</span><span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>{v}</span>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px]" style={{ color: "var(--text-3)" }}>Contact details are placeholders in this prototype.</p>
+    </OrderSmallDialog>
+  );
+}
+function OrderInvoiceDialog({ order, orders, onClose, onConfirm }) {
+  const [target, setTarget] = useState(order.finance.invoiceStatus === "Completed" ? "Pending" : "Completed");
+  const [scope, setScope] = useState("one");
+  const ym = order.startDate.slice(0, 7);
+  const same = orders.filter((o) => order.source && o.source === order.source && o.startDate.slice(0, 7) === ym);
+  const affected = scope === "one" ? [order] : same;
+  const radioCard = (on, disabled) => `flex w-full items-start gap-2 rounded-xl border px-3 py-2.5 text-left text-sm transition ${disabled ? "cursor-not-allowed opacity-50" : "hover:border-gray-400"} ${on ? "border-[#121621] ring-1 ring-[#121621]" : ""}`;
+  return (
+    <OrderSmallDialog title="Change Invoice Status" subtitle={order.name} onClose={onClose} maxWidth="max-w-2xl"
+      footer={(<>
+        <p className="mr-auto text-xs" style={{ color: "var(--text-3)" }}>Will change {affected.length} order{affected.length === 1 ? "" : "s"} to "{target}".</p>
+        <button type="button" onClick={onClose} className="rounded-lg border px-4 py-2 text-sm font-medium transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Cancel</button>
+        <button type="button" onClick={() => onConfirm(affected, target)} className="rounded-lg bg-[#FACC15] px-5 py-2 text-sm font-semibold text-[#121621] transition hover:bg-[#eab308]">Confirm change</button>
+      </>)}>
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <div>
+          <OrdLabel>Invoice Status</OrdLabel>
+          <div className="grid grid-cols-2 gap-2">
+            {[["Pending", "border-red-300 bg-red-50 text-red-700"], ["Completed", "border-emerald-300 bg-emerald-50 text-emerald-700"]].map(([s, onCls]) => (
+              <button key={s} type="button" onClick={() => setTarget(s)} className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition ${target === s ? onCls : "hover:bg-black/5"}`} style={target === s ? {} : { borderColor: "var(--border)", color: "var(--text-2)" }}>
+                <span className={`h-3 w-3 rounded-full border-2 ${target === s ? "border-current bg-current" : "border-gray-300"}`} />{s}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <OrdLabel>Apply To</OrdLabel>
+          <div className="flex flex-col gap-2">
+            <button type="button" onClick={() => setScope("one")} className={radioCard(scope === "one", false)} style={{ borderColor: scope === "one" ? undefined : "var(--border)" }}>
+              <input type="radio" readOnly checked={scope === "one"} className="mt-1" /><span style={{ color: "var(--text-1)" }}>This order only</span>
+            </button>
+            <button type="button" disabled={same.length <= 1} onClick={() => setScope("source")} className={radioCard(scope === "source", same.length <= 1)} style={{ borderColor: scope === "source" ? undefined : "var(--border)" }}>
+              <input type="radio" readOnly checked={scope === "source"} className="mt-1" />
+              <span>
+                <span className="block" style={{ color: "var(--text-1)" }}>{ym} orders from the same source ({same.length})</span>
+                <span className="mt-0.5 block text-[11px]" style={{ color: "var(--text-3)" }}>Source: {order.source ?? "Not set"} · only orders in that month with exactly the same source.</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </OrderSmallDialog>
+  );
+}
+/* Mirrors the dispatch system's delete guard: a delete-only password is required (any non-empty entry in this prototype). */
+function OrderDeleteDialog({ order, onCancel, onConfirm }) {
+  const [pw, setPw] = useState("");
+  return (
+    <OrderSmallDialog title="Confirm deletion" subtitle="This can't be undone — please double-check." onClose={onCancel} maxWidth="max-w-md"
+      icon={<span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600"><IconAlertTriangle size={18} /></span>}>
+      <p className="rounded-lg px-3 py-2.5 text-sm leading-relaxed" style={{ background: "var(--bg-subtle)", color: "var(--text-2)" }}>Permanently delete booking "{order.name || "Untitled order"}"? Its finance data, dispatch and run records and receipts are removed too, and can't be recovered.</p>
+      <div className="mt-4">
+        <OrdLabel>Delete password</OrdLabel>
+        <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && pw) onConfirm(); }} placeholder="Enter the delete-only password" className={fieldBox} style={ordBox} />
+        <p className="mt-1 text-[11px]" style={{ color: "var(--text-3)" }}>Prototype: any password is accepted.</p>
+      </div>
+      <button type="button" disabled={!pw} onClick={onConfirm} className="mt-4 w-full rounded-lg bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40">Confirm delete</button>
+    </OrderSmallDialog>
+  );
+}
+/* Batch import: one booking per line ("06:30 Start End"); date, vehicle, status, driver, source and company apply to every line. */
+function OrderBatchImportModal({ orders, onClose, onCreate }) {
+  const [date, setDate] = useState(orderIso(new Date()));
+  const [plate, setPlate] = useState(ORDER_VEHICLES[2].plates[0]);
+  const [status, setStatus] = useState("Tentative");
+  const [driver, setDriver] = useState(null);
+  const [source, setSource] = useState(null);
+  const [company, setCompany] = useState("");
+  const [text, setText] = useState("");
+  const [pick, setPick] = useState(null);
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const parsed = lines.map((l) => { const m = l.match(/^(\d{1,2}):?(\d{2})\s+(\S+)\s+(.+)$/); return m ? { time: `${m[1].padStart(2, "0")}:${m[2]}`, from: m[3], to: m[4].trim() } : null; });
+  const valid = parsed.filter(Boolean);
+  const create = () => {
+    const base = Date.now().toString(36);
+    onCreate(valid.map((p, i) => {
+      const o = withOrderDays({ ...emptyOrder(), days: [], startDate: date, endDate: date, plate: plate || null, vehicleModel: plate ? ORDER_PLATE_MODEL[plate] : ORDER_VEHICLES[2].model, status, source, company, dispatchTime: p.time, pickup: p.from, dropoff: p.to, name: `${p.time} ${p.from} → ${p.to}` });
+      return { ...o, id: `ord-${base}-${i}`, days: o.days.map((d) => ({ ...d, driver, plate: plate || null, summary: `${p.from} → ${p.to}` })) };
+    }));
+  };
+  return (
+    <OrderModalFrame title="Batch Import Bookings" maxWidth="max-w-3xl" onClose={onClose}
+      footer={(<>
+        <p className="text-xs" style={{ color: lines.length && valid.length < lines.length ? "#d97706" : "var(--text-3)" }}>{lines.length ? `${valid.length} of ${lines.length} lines recognised` : "One booking per line"}</p>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={onClose} className="rounded-lg border px-5 py-2.5 text-sm font-medium transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Cancel</button>
+          <button type="button" disabled={!valid.length || !date} onClick={create} className="rounded-lg bg-[#FACC15] px-6 py-2.5 text-sm font-semibold text-[#121621] transition hover:bg-[#eab308] disabled:cursor-not-allowed disabled:opacity-45">Generate orders</button>
+        </div>
+      </>)}>
+      <p className="rounded-xl border px-4 py-3 text-xs" style={{ borderColor: "rgba(59,130,246,0.25)", background: "rgba(59,130,246,0.06)", color: "var(--text-2)" }}>Each line is read as "dispatch time, pick-up, drop-off". The status, driver, source and company below apply to every order in this batch.</p>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <OrdCard label="Service Date"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="Vehicle">
+          <select value={plate} onChange={(e) => setPlate(e.target.value)} className={fieldBox} style={ordBox}>
+            {ORDER_ALL_PLATES.map((p) => <option key={p} value={p}>{p} ({ORDER_PLATE_MODEL[p]})</option>)}
+          </select>
+        </OrdCard>
+        <OrdCard label="Booking Status"><select value={status} onChange={(e) => setStatus(e.target.value)} className={fieldBox} style={ordBox}>{ORDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}</select></OrdCard>
+        <OrdCard label="Driver"><OrdPickButton value={driver} placeholder="Unassigned · click to assign" onClick={() => setPick("driver")} /></OrdCard>
+        <OrdCard label="Source"><OrdPickButton value={source} dot={source ? orderSourceColor(source) : null} placeholder="No source · click to choose" onClick={() => setPick("source")} /></OrdCard>
+        <OrdCard label="Booking Company">
+          <select value={company} onChange={(e) => setCompany(e.target.value)} className={fieldBox} style={ordBox}><option value="">Choose a company</option>{ORDER_COMPANIES.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+        </OrdCard>
+      </div>
+      <OrdCard label="Bookings">
+        <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={"06:30 Start End\n06:45 Start End"} className={`${fieldBox} mono resize-y`} style={ordBox} />
+      </OrdCard>
+      {pick === "driver" && <OrderDriverPicker value={driver} dates={[date]} onChange={setDriver} onClose={() => setPick(null)} />}
+      {pick === "source" && <OrderSourcePicker orders={orders} value={source} onChange={setSource} onClose={() => setPick(null)} />}
+    </OrderModalFrame>
+  );
+}
+
+/* ---- New / Edit Order ---- */
+function OrderModalFrame({ title, subtitle, headerExtra, onClose, children, footer, maxWidth = "max-w-6xl" }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-6" onClick={onClose}>
+      <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className={`flex max-h-[calc(100vh-1rem)] w-full ${maxWidth} flex-col overflow-hidden rounded-2xl shadow-2xl sm:max-h-[calc(100vh-3rem)]`} style={{ background: "var(--bg-card)" }}>
+        <div className="flex items-start justify-between gap-4 border-b px-5 py-4 sm:px-6" style={{ borderColor: "var(--border)" }}>
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="min-w-0">
+              <h2 className="text-[17px] font-bold tracking-tight" style={{ color: "var(--text-1)" }}>{title}</h2>
+              {subtitle && <p className="mt-0.5 text-xs" style={{ color: "var(--text-3)" }}>{subtitle}</p>}
+            </div>
+            {headerExtra}
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg p-1.5 transition hover:bg-black/5" style={{ color: "var(--text-3)" }}><IconX size={18} /></button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5 sm:px-6">{children}</div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3.5 sm:px-6" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)" }}>{footer}</div>
+      </div>
+    </div>
+  );
+}
+function OrderEditModal({ order, isNew, orders, onClose, onSave, onDelete }) {
+  const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(order)));
+  const [restInput, setRestInput] = useState("");
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [driverDay, setDriverDay] = useState(null);
+  const [customCompany, setCustomCompany] = useState(() => !!order.company && !ORDER_COMPANIES.includes(order.company));
+  const [error, setError] = useState("");
+  const set = (p) => { setDraft((prev) => (("startDate" in p || "endDate" in p || "restDays" in p) ? withOrderDays({ ...prev, ...p }) : { ...prev, ...p })); setError(""); };
+  const patchDay = (i, p) => setDraft((prev) => ({ ...prev, days: prev.days.map((d, j) => (j === i ? { ...d, ...p } : d)) }));
+  const setPlate = (plate) => setDraft((prev) => ({ ...prev, plate: plate || null, vehicleModel: plate ? ORDER_PLATE_MODEL[plate] : prev.vehicleModel, days: prev.days.map((d) => (d.plate === prev.plate ? { ...d, plate: plate || null } : d)) }));
+  const setModel = (model) => { const first = ORDER_VEHICLES.find((v) => v.model === model)?.plates[0] ?? null; setDraft((prev) => ({ ...prev, vehicleModel: model, plate: first, days: prev.days.map((d) => (d.plate === prev.plate ? { ...d, plate: first } : d)) })); };
+  const modelPlates = ORDER_VEHICLES.find((v) => v.model === draft.vehicleModel)?.plates ?? [];
+  const totalFare = sumDays(draft, (d) => nz(d.fare));
+  const handleSave = () => {
+    if (!draft.name.trim()) return setError("Enter an order name before saving.");
+    if (!draft.startDate) return setError("Choose a start date.");
+    if (draft.endDate < draft.startDate) return setError("The end date is before the start date.");
+    if (draft.days.length === 0) return setError("Every service day is marked as a rest day.");
+    onSave({ ...draft, name: draft.name.trim() });
+  };
+  const formatTime = (v) => { const d = v.replace(/\D/g, ""); if (d.length === 3 || d.length === 4) { const p = d.padStart(4, "0"); return `${p.slice(0, 2)}:${p.slice(2)}`; } return v; };
+
+  return (
+    <OrderModalFrame title={isNew ? "New Order" : "Edit Order"} onClose={onClose}
+      subtitle={!isNew && draft.lastEdit ? `Last edited by ${draft.lastEdit.by} · ${draft.lastEdit.at} (JST)` : "Fill in the booking, then set each service day's driver and fare."}
+      footer={(<>
+        <div className="flex items-center gap-3">
+          {!isNew && <button type="button" onClick={onDelete} className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"><IconTrash size={13} />Delete order</button>}
+          {error ? <p className="text-xs font-medium text-red-600">{error}</p> : <p className="text-xs" style={{ color: "var(--text-3)" }}>{draft.days.length} service day{draft.days.length === 1 ? "" : "s"} · order price {formatPrice(totalFare)}</p>}
+        </div>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={onClose} className="rounded-lg border px-5 py-2.5 text-sm font-medium transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Cancel</button>
+          <button type="button" onClick={handleSave} className="rounded-lg bg-[#FACC15] px-6 py-2.5 text-sm font-semibold text-[#121621] transition hover:bg-[#eab308]">{isNew ? "Create order" : "Save changes"}</button>
+        </div>
+      </>)}>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <OrdCard label="Order Name"><input type="text" value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Narita → Shinjuku NH109" className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="Source"><OrdPickButton value={draft.source} dot={draft.source ? orderSourceColor(draft.source) : null} placeholder="No source · click to choose" onClick={() => setSourceOpen(true)} /></OrdCard>
+        <OrdCard label="Booking Status">
+          <select value={draft.status} onChange={(e) => set({ status: e.target.value })} className={fieldBox} style={ordBox}>{ORDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}</select>
+        </OrdCard>
+        <OrdCard label="Start Date"><input type="date" value={draft.startDate} onChange={(e) => set({ startDate: e.target.value, ...(draft.endDate < e.target.value ? { endDate: e.target.value } : {}) })} className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="End Date"><input type="date" value={draft.endDate} min={draft.startDate} onChange={(e) => set({ endDate: e.target.value })} className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="Rest Days" hint="Rest days are skipped when the daily itinerary is built.">
+          <div className="flex gap-2">
+            <input type="date" value={restInput} min={draft.startDate} max={draft.endDate} onChange={(e) => setRestInput(e.target.value)} className={fieldBox} style={ordBox} />
+            <button type="button" disabled={!restInput || draft.restDays.includes(restInput)} onClick={() => { set({ restDays: [...draft.restDays, restInput].sort() }); setRestInput(""); }}
+              className="shrink-0 rounded-lg border px-3 text-sm font-semibold transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40" style={{ borderColor: "var(--border)", color: "var(--text-2)", background: "var(--bg-card)" }}>Add</button>
+          </div>
+          {draft.restDays.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {draft.restDays.map((r) => (
+                <span key={r} className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums" style={{ borderColor: "var(--border)", background: "var(--bg-card)", color: "var(--text-2)" }}>
+                  {fmtOrderDate(r)}<button type="button" aria-label={`Remove rest day ${r}`} onClick={() => set({ restDays: draft.restDays.filter((x) => x !== r) })} className="opacity-50 hover:opacity-100"><IconX size={11} /></button>
+                </span>
+              ))}
+            </div>
+          )}
+        </OrdCard>
+        <OrdCard label="Vehicle">
+          <select value={draft.vehicleModel ?? ""} onChange={(e) => setModel(e.target.value)} className={fieldBox} style={ordBox}>{ORDER_VEHICLES.map((v) => <option key={v.model} value={v.model}>{v.model}</option>)}</select>
+        </OrdCard>
+        <OrdCard label="Plate Number" hint="Picking a plate also switches the vehicle; for a vehicle with no registered plate, choose it above.">
+          <select value={draft.plate ?? ""} onChange={(e) => setPlate(e.target.value)} className={fieldBox} style={ordBox}>
+            <option value="">No plate registered</option>
+            {modelPlates.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </OrdCard>
+        <div className="flex items-start px-1 pt-2"><p className="text-[11px]" style={{ color: "var(--text-3)" }}>This is the order's default plate. Each day can use a different plate in Order Finance.</p></div>
+      </div>
+
+      <div className="rounded-xl border p-4" style={{ borderColor: "var(--border)" }}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold" style={{ color: "var(--text-1)" }}>Daily Itinerary &amp; Fees</p>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--text-3)" }}>Assign each service day's driver and choose the cost type: driver wage or outsourced driver fee (one or the other). Company advances are recorded separately in Order Finance.</p>
+          </div>
+          <span className="rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums" style={{ background: "var(--bg-subtle)", color: "var(--text-2)" }}>{draft.days.length} days · {formatPrice(totalFare)}</span>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {draft.days.map((d, i) => (
+            <div key={d.date} className="rounded-xl border p-3.5" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+              <p className="mb-2.5 border-b pb-2 text-sm font-bold tabular-nums" style={{ borderColor: "var(--border-soft)", color: "var(--text-1)" }}>{fmtOrderDate(d.date)} <span className="font-medium" style={{ color: "var(--text-3)" }}>{orderWeekday(d.date)}</span></p>
+              <OrdLabel>Itinerary Summary</OrdLabel>
+              <textarea rows={2} value={d.summary} onChange={(e) => patchDay(i, { summary: e.target.value })} placeholder="e.g. Narita Airport → hotel in central Tokyo" className={`${fieldBox} resize-y`} style={ordBox} />
+              <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                <div><OrdLabel>Day Fare</OrdLabel><OrdNum value={d.fare} onChange={(v) => patchDay(i, { fare: v })} ariaLabel={`${d.date} day fare`} /></div>
+                <div />
+                <div><OrdLabel>Driver</OrdLabel><OrdPickButton value={d.driver} placeholder="Unassigned · click to assign" onClick={() => setDriverDay(i)} /></div>
+                <div>
+                  <OrdLabel>Cost Type</OrdLabel>
+                  <select value={d.costType ?? ""} onChange={(e) => patchDay(i, { costType: e.target.value || null })} className={fieldBox} style={ordBox}>
+                    <option value="">Choose wage or outsourced</option>
+                    <option value="wage">Driver wage</option>
+                    <option value="outsourced">Outsourced driver</option>
+                  </select>
+                </div>
+                <div><OrdLabel>Driver Wage</OrdLabel><OrdNum value={d.wage} disabled={d.costType !== "wage"} onChange={(v) => patchDay(i, { wage: v })} ariaLabel={`${d.date} driver wage`} /></div>
+                <div><OrdLabel>Outsourced Driver Fee</OrdLabel><OrdNum value={d.outsourcedFee} disabled={d.costType !== "outsourced"} onChange={(v) => patchDay(i, { outsourcedFee: v })} ariaLabel={`${d.date} outsourced fee`} /></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <OrdCard label="Dispatch Time" hint="Type 0930 and it becomes 09:30 when you leave the field; 09:30 also works.">
+          <input type="text" value={draft.dispatchTime} onChange={(e) => set({ dispatchTime: e.target.value })} onBlur={(e) => set({ dispatchTime: formatTime(e.target.value) })} placeholder="0930" maxLength={5} className={`${fieldBox} tabular-nums`} style={ordBox} />
+        </OrdCard>
+        <OrdCard label="Pick-up Location"><input type="text" value={draft.pickup} onChange={(e) => set({ pickup: e.target.value })} placeholder="e.g. Haneda Airport" className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="Drop-off Location"><input type="text" value={draft.dropoff} onChange={(e) => set({ dropoff: e.target.value })} placeholder="e.g. Tokyo Station" className={fieldBox} style={ordBox} /></OrdCard>
+        <OrdCard label="Booking Company">
+          <select value={customCompany ? "__custom__" : draft.company} onChange={(e) => { if (e.target.value === "__custom__") { setCustomCompany(true); set({ company: "" }); } else { setCustomCompany(false); set({ company: e.target.value }); } }} className={fieldBox} style={ordBox}>
+            <option value="">Choose a company</option>
+            {ORDER_COMPANIES.map((c) => <option key={c} value={c}>{c}</option>)}
+            <option value="__custom__">+ Enter a new company</option>
+          </select>
+          {customCompany && <input type="text" autoFocus value={draft.company} onChange={(e) => set({ company: e.target.value })} placeholder="Company name" className={`${fieldBox} mt-2`} style={ordBox} />}
+        </OrdCard>
+      </div>
+      <OrdCard label="Notes"><textarea rows={3} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Handover notes, special requests…" className={`${fieldBox} resize-y`} style={ordBox} /></OrdCard>
+
+      {sourceOpen && <OrderSourcePicker orders={orders} value={draft.source} onChange={(s) => set({ source: s })} onClose={() => setSourceOpen(false)} />}
+      {driverDay !== null && <OrderDriverPicker value={draft.days[driverDay]?.driver} dates={[draft.days[driverDay]?.date]} onChange={(name) => patchDay(driverDay, { driver: name })} onClose={() => setDriverDay(null)} />}
+    </OrderModalFrame>
+  );
+}
+
+/* ---- Order Finance ---- */
+function OrderReceiptList({ title, items, onChange }) {
+  const total = items.reduce((a, r) => a + nz(r.amount), 0);
+  const [adding, setAdding] = useState(null);
+  const [fileError, setFileError] = useState("");
+  const pickFiles = (list) => {
+    const files = Array.from(list || []);
+    if (files.some((f) => !f.type.startsWith("image/"))) return setFileError("Images only");
+    if (files.length > 5) return setFileError("Up to 5 images");
+    if (files.some((f) => f.size > 5 * 1024 * 1024)) return setFileError("Each image must be 5MB or less");
+    setFileError(""); setAdding((a) => ({ ...a, files: files.map((f) => f.name) }));
+  };
+  const confirm = () => { onChange([...items, { label: adding.label.trim(), amount: adding.amount, files: adding.files }]); setAdding(null); };
+  return (
+    <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>
+      <div className="flex items-center justify-between text-xs font-bold" style={{ color: "var(--text-1)" }}><span>{title}</span><span className="tabular-nums">{formatPrice(total)}</span></div>
+      {items.length === 0 && !adding ? <p className="mt-1 text-[11px]" style={{ color: "var(--text-3)" }}>No items yet</p> : (
+        <div className="mt-1.5 flex flex-col gap-1">
+          {items.map((r, i) => (
+            <div key={i} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs" style={{ background: "var(--bg-subtle)" }}>
+              <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-1)" }}>{r.label || "Item"}{r.files?.length ? <span style={{ color: "var(--text-3)" }}> · {r.files.length} receipt{r.files.length === 1 ? "" : "s"}</span> : null}</span>
+              <span className="font-semibold tabular-nums" style={{ color: "var(--text-1)" }}>{formatPrice(nz(r.amount))}</span>
+              <button type="button" aria-label="Remove item" onClick={() => onChange(items.filter((_, j) => j !== i))} className="text-gray-300 hover:text-red-500"><IconX size={12} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      {adding ? (
+        <div className="mt-2 flex flex-col gap-1.5 rounded-lg border p-2" style={{ borderColor: "rgba(59,130,246,0.3)", background: "rgba(59,130,246,0.04)" }}>
+          <input type="text" autoFocus value={adding.label} onChange={(e) => setAdding((a) => ({ ...a, label: e.target.value }))} placeholder="Name" className="rounded-md border px-2 py-1 text-xs outline-none" style={ordBox} />
+          <input type="text" inputMode="numeric" value={adding.amount ?? ""} onChange={(e) => { const s = e.target.value.replace(/\D/g, ""); setAdding((a) => ({ ...a, amount: s === "" ? null : Number(s) })); }} placeholder="Amount (JPY)" className="rounded-md border px-2 py-1 text-xs tabular-nums outline-none" style={ordBox} />
+          <label className="text-[11px]" style={{ color: "var(--text-3)" }}>Receipt (optional, up to 5 images, 5MB each)
+            <input type="file" accept="image/*" multiple onChange={(e) => pickFiles(e.target.files)} className="mt-0.5 block w-full text-[11px]" />
+          </label>
+          {fileError && <p className="text-[11px] text-red-600">{fileError}</p>}
+          <div className="flex gap-1.5">
+            <button type="button" disabled={!adding.label.trim() || adding.amount == null} onClick={confirm} className="rounded-md bg-[#FACC15] px-2.5 py-1 text-[11px] font-semibold text-[#121621] disabled:opacity-40">Confirm and save</button>
+            <button type="button" onClick={() => { setAdding(null); setFileError(""); }} className="rounded-md border px-2.5 py-1 text-[11px] font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setAdding({ label: "", amount: null, files: [] })} className="mt-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold text-blue-600 transition hover:bg-blue-50" style={{ borderColor: "rgba(59,130,246,0.3)" }}>Add item</button>
+      )}
+    </div>
+  );
+}
+function OrderFinanceModal({ order, onClose, onSave, onFlash }) {
+  const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(order)));
+  const [driverDay, setDriverDay] = useState(null);
+  const patchDay = (i, p) => setDraft((prev) => ({ ...prev, days: prev.days.map((d, j) => {
+    if (j !== i) return d;
+    const next = { ...d, ...p };
+    if ("otHours" in p || "otRateTravel" in p) next.otBilling = next.otHours ? Math.round(nz(next.otHours) * nz(next.otRateTravel)) : next.otBilling;
+    if ("otHours" in p || "otRateWage" in p) next.otWage = next.otHours ? Math.round(nz(next.otHours) * nz(next.otRateWage)) : next.otWage;
+    return next;
+  }) }));
+  const patchFin = (p) => setDraft((prev) => ({ ...prev, finance: { ...prev.finance, ...p } }));
+  const stats = draft.days.map(orderDayStats);
+  const totals = stats.reduce((a, s) => ({ billing: a.billing + s.billing, drvAdv: a.drvAdv + s.drvAdv, spend: a.spend + s.spend, wage: a.wage + s.wage, profit: a.profit + s.profit }), { billing: 0, drvAdv: 0, spend: 0, wage: 0, profit: 0 });
+  const orderPrice = sumDays(draft, (d) => nz(d.fare));
+  const drivers = orderDrivers(draft);
+  const plates = ORDER_VEHICLES.find((v) => v.model === draft.vehicleModel)?.plates ?? ORDER_ALL_PLATES;
+  const outlineBtn = "rounded-lg border px-3 py-1.5 text-xs font-semibold transition hover:bg-black/5";
+  const notWired = (what) => onFlash(`Prototype: ${what} isn't connected yet`);
+  const fin = draft.finance;
+
+  return (
+    <OrderModalFrame title="Order Finance" maxWidth="max-w-6xl" onClose={onClose}
+      subtitle={draft.name}
+      headerExtra={(<div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => notWired("invoice export")} className={outlineBtn} style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Export Invoice (PDF)</button>
+        <button type="button" onClick={() => notWired("export / print")} className={outlineBtn} style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Export / Print (PDF)</button>
+      </div>)}
+      footer={(<>
+        <p className="text-xs" style={{ color: "var(--text-3)" }}>Totals update as you type · profit {formatPrice(totals.profit)}</p>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={onClose} className="rounded-lg border px-5 py-2.5 text-sm font-medium transition hover:bg-black/5" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Cancel</button>
+          <button type="button" onClick={() => onSave(draft)} className="rounded-lg bg-[#FACC15] px-6 py-2.5 text-sm font-semibold text-[#121621] transition hover:bg-[#eab308]">Save finance data</button>
+        </div>
+      </>)}>
+      <div className="grid grid-cols-1 gap-x-6 gap-y-2 rounded-xl border p-4 text-sm sm:grid-cols-3" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)" }}>
+        {[["Service Date", `${fmtOrderDate(draft.startDate)}${draft.endDate !== draft.startDate ? ` ～ ${fmtOrderDate(draft.endDate)}` : ""}`], ["Plate", orderPlates(draft).join(", ") || "—"], ["Driver", drivers.join("、") || "Unassigned"], ["Source", draft.source ?? "Not set"], ["Company", draft.company || "—"]].map(([k, v]) => (
+          <p key={k} className="truncate"><span style={{ color: "var(--text-3)" }}>{k}: </span><span style={{ color: "var(--text-1)" }}>{v}</span></p>
+        ))}
+      </div>
+      <div>
+        <OrdLabel>Order Price (sum of day fares, JPY)</OrdLabel>
+        <p className="w-full max-w-xs rounded-lg border px-3 py-2 text-sm font-bold tabular-nums" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)", color: "var(--text-1)" }}>{formatPrice(orderPrice)}</p>
+      </div>
+
+      {draft.days.map((d, i) => {
+        const s = stats[i];
+        return (
+          <section key={d.date} className="rounded-xl border p-4" style={{ borderColor: "var(--border)" }}>
+            <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3" style={{ borderColor: "var(--border-soft)" }}>
+              <p className="text-sm font-bold tabular-nums" style={{ color: "var(--text-1)" }}>{fmtOrderDate(d.date)} <span className="font-medium" style={{ color: "var(--text-3)" }}>{orderWeekday(d.date)}</span></p>
+              <button type="button" onClick={() => notWired(`${d.date} advances PDF`)} className="rounded-md bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-600 transition hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-300">Export day advances PDF</button>
+              <p className="min-w-0 flex-1 truncate text-center text-sm font-bold" style={{ color: "var(--text-1)" }}>{draft.name}</p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums" style={{ color: "var(--text-2)" }}>
+                <span>Day billing {formatPrice(s.billing)}</span><span>ETC total {formatPrice(s.etcTotal)}</span><span>Fuel {formatPrice(nz(d.fuelCost))}</span>
+                <span>Fuel used {nz(d.fuelLiters)} L</span><span>Fuel price {s.fuelPrice ? `¥${s.fuelPrice}/L` : "—"}</span>
+                <span className={`font-bold ${s.profit < 0 ? "text-red-600" : "text-emerald-600"}`}>Profit {formatPrice(s.profit)}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 rounded-xl border p-3 md:grid-cols-[1fr_200px]" style={{ borderColor: "rgba(59,130,246,0.2)", background: "rgba(59,130,246,0.04)" }}>
+              <div><OrdLabel>Itinerary Summary</OrdLabel><textarea rows={2} value={d.summary} onChange={(e) => patchDay(i, { summary: e.target.value })} placeholder="e.g. Narita Airport → hotel in central Tokyo" className={`${fieldBox} resize-y`} style={ordBox} /></div>
+              <div><OrdLabel>Day Fare</OrdLabel><OrdNum value={d.fare} onChange={(v) => patchDay(i, { fare: v })} ariaLabel={`${d.date} day fare`} /></div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 md:col-span-2">
+                <div><OrdLabel>Driver</OrdLabel><OrdPickButton value={d.driver} placeholder="Unassigned · click to assign" onClick={() => setDriverDay(i)} /></div>
+                <div>
+                  <OrdLabel>Driver Cost Type</OrdLabel>
+                  <select value={d.costType ?? ""} onChange={(e) => patchDay(i, { costType: e.target.value || null })} className={fieldBox} style={ordBox}>
+                    <option value="">Choose a cost type</option><option value="wage">Driver wage</option><option value="outsourced">Outsourced driver</option>
+                  </select>
+                </div>
+                <div><OrdLabel>Driver Wage (quick entry)</OrdLabel><OrdNum value={d.wage} disabled={d.costType !== "wage"} onChange={(v) => patchDay(i, { wage: v })} ariaLabel={`${d.date} wage quick entry`} /></div>
+              </div>
+            </div>
+            <div className="mt-3 max-w-sm">
+              <OrdLabel>Day Plate</OrdLabel>
+              <select value={d.plate ?? ""} onChange={(e) => patchDay(i, { plate: e.target.value || null })} className={fieldBox} style={ordBox}>
+                <option value="">No plate registered</option>
+                {plates.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="flex flex-col gap-4">
+                <OrdGroup title="ETC & Fuel">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div><OrdLabel>ETC (company)</OrdLabel><OrdNum value={d.etcCompany} onChange={(v) => patchDay(i, { etcCompany: v })} /></div>
+                    <div><OrdLabel>ETC (billed to client)</OrdLabel><OrdNum value={d.etcTravel} onChange={(v) => patchDay(i, { etcTravel: v })} /></div>
+                    <div><OrdLabel>Fuel Cost</OrdLabel><OrdNum value={d.fuelCost} onChange={(v) => patchDay(i, { fuelCost: v })} /></div>
+                    <div><OrdLabel>Fuel Used</OrdLabel><OrdNum value={d.fuelLiters} suffix="L" onChange={(v) => patchDay(i, { fuelLiters: v })} /></div>
+                  </div>
+                </OrdGroup>
+                <OrdGroup title="Overtime">
+                  <div className="mx-auto max-w-[200px]"><OrdLabel>Overtime Hours</OrdLabel><OrdNum value={d.otHours} suffix="h" center onChange={(v) => patchDay(i, { otHours: v })} /></div>
+                  <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                    <div><OrdLabel>Overtime Rate (client)</OrdLabel><OrdNum value={d.otRateTravel} suffix="JPY/h" onChange={(v) => patchDay(i, { otRateTravel: v })} /></div>
+                    <div><OrdLabel>Overtime Billing (client)</OrdLabel><OrdNum value={d.otBilling} onChange={(v) => patchDay(i, { otBilling: v })} /></div>
+                    <div><OrdLabel>Overtime Rate (wage)</OrdLabel><OrdNum value={d.otRateWage} suffix="JPY/h" onChange={(v) => patchDay(i, { otRateWage: v })} /></div>
+                    <div><OrdLabel>Overtime Wage</OrdLabel><OrdNum value={d.otWage} onChange={(v) => patchDay(i, { otWage: v })} /></div>
+                  </div>
+                </OrdGroup>
+                <OrdGroup title="Driver Wage">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <OrdLabel>Wage Method</OrdLabel>
+                      <select value={d.wageMethod} disabled={d.costType === "outsourced"} onChange={(e) => patchDay(i, { wageMethod: e.target.value })} className={`${fieldBox} disabled:opacity-60`} style={ordBox}>
+                        <option value="fixed">Fixed wage</option><option value="percentage">Percentage wage</option>
+                      </select>
+                    </div>
+                    {d.wageMethod === "percentage" ? (
+                      <div>
+                        <OrdLabel>Percentage · {formatPrice(s.baseWage)}</OrdLabel>
+                        <select value={d.wagePct} disabled={d.costType === "outsourced"} onChange={(e) => patchDay(i, { wagePct: Number(e.target.value) })} className={`${fieldBox} disabled:opacity-60`} style={ordBox}>
+                          {[50, 60, 70].map((p) => <option key={p} value={p}>{p}%</option>)}
+                        </select>
+                      </div>
+                    ) : (
+                      <div><OrdLabel>Fixed Wage</OrdLabel><OrdNum value={d.wage} disabled={d.costType === "outsourced"} onChange={(v) => patchDay(i, { wage: v })} /></div>
+                    )}
+                    <div><OrdLabel>Bonus</OrdLabel><OrdNum value={d.bonus} disabled={d.costType === "outsourced"} onChange={(v) => patchDay(i, { bonus: v })} /></div>
+                  </div>
+                </OrdGroup>
+              </div>
+              <OrdGroup title="Advances">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div><OrdLabel>Driver Advance (company)</OrdLabel><OrdNum value={d.drvAdvCompany} onChange={(v) => patchDay(i, { drvAdvCompany: v })} /></div>
+                  <div><OrdLabel>Driver Advance (billed to client)</OrdLabel><OrdNum value={d.drvAdvTravel} onChange={(v) => patchDay(i, { drvAdvTravel: v })} /></div>
+                  <div><OrdLabel>Company Advance (company)</OrdLabel><OrdNum value={d.coAdvCompany} onChange={(v) => patchDay(i, { coAdvCompany: v })} /></div>
+                  <div><OrdLabel>Company Advance (billed to client)</OrdLabel><OrdNum value={d.coAdvTravel} onChange={(v) => patchDay(i, { coAdvTravel: v })} /></div>
+                  <div><OrdLabel>Outsourced Driver Fee</OrdLabel><OrdNum value={d.outsourcedFee} disabled={d.costType !== "outsourced"} onChange={(v) => patchDay(i, { outsourcedFee: v })} /></div>
+                  <div />
+                  <div>
+                    <OrdLabel>Outsourced Payout Method</OrdLabel>
+                    <select value={d.outPayMethod} disabled={d.costType !== "outsourced"} onChange={(e) => patchDay(i, { outPayMethod: e.target.value })} className={`${fieldBox} disabled:opacity-60`} style={ordBox}>
+                      <option value="">Not set</option>{["PayPay", "WeChat Pay", "Alipay", "Bank transfer"].map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <OrdLabel>Outsourced Payout Status</OrdLabel>
+                    <select value={d.outPayStatus} disabled={d.costType !== "outsourced"} onChange={(e) => patchDay(i, { outPayStatus: e.target.value })} className={`${fieldBox} disabled:opacity-60`} style={ordBox}>
+                      <option value="">Not selected</option><option value="Completed">Completed</option><option value="Pending">Pending</option>
+                    </select>
+                  </div>
+                  <div className="col-span-2"><OrdLabel>Outsourced Driver Notes</OrdLabel><textarea rows={2} value={d.outNotes} onChange={(e) => patchDay(i, { outNotes: e.target.value })} className={`${fieldBox} resize-y`} style={ordBox} /></div>
+                </div>
+                <div className="mt-3 rounded-xl border p-2.5" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)" }}>
+                  <p className="mb-2 text-[11px] font-bold" style={{ color: "var(--text-3)" }}>Advance Receipts</p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <OrderReceiptList title="Company-paid advances" items={d.coReceipts} onChange={(items) => patchDay(i, { coReceipts: items })} />
+                    <OrderReceiptList title="Client-billed advances" items={d.travelReceipts} onChange={(items) => patchDay(i, { travelReceipts: items })} />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px]" style={{ color: "var(--text-3)" }}>No approved receipts for this day</p>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => onFlash("Receipts refreshed")} className="text-[11px] font-semibold text-blue-600 hover:underline">Refresh receipts</button>
+                      <button type="button" disabled className="rounded-md border px-2 py-0.5 text-[11px] font-semibold opacity-40" style={{ borderColor: "var(--border)", color: "var(--text-2)" }}>Batch print receipts</button>
+                    </div>
+                  </div>
+                </div>
+              </OrdGroup>
+            </div>
+          </section>
+        );
+      })}
+
+      <div>
+        <p className="mb-2 text-sm font-bold" style={{ color: "var(--text-1)" }}>Automatic Totals</p>
+        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-5">
+          {[["Billing Amount", totals.billing], ["Driver Advances", totals.drvAdv], ["Company Spend", totals.spend], ["Driver Wages", totals.wage], ["Order Profit", totals.profit]].map(([k, v], ki) => (
+            <div key={k} className="rounded-xl border px-3 py-2.5" style={{ borderColor: ki === 4 ? "#FACC15" : "var(--border)", background: ki === 4 ? "rgba(250,204,21,0.1)" : "var(--bg-card)" }}>
+              <p className="text-[11px]" style={{ color: "var(--text-3)" }}>{k}</p>
+              <p className={`mt-0.5 text-[15px] font-bold tabular-nums ${ki === 4 && v < 0 ? "text-red-600" : ""}`} style={ki === 4 && v < 0 ? {} : { color: "var(--text-1)" }}>{formatPrice(v)}</p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "var(--text-3)" }}>
+          Billing = order price + ETC (client) + driver advances (client) + company advances (client) + overtime billing. Percentage wage = (billing − driver advances − company spend) × 50 / 60 / 70 %. Driver wages = fixed or percentage wage + overtime wage + bonus. Order profit = billing − company spend − driver advances − driver wages.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div><OrdLabel>Accounting Owner</OrdLabel><select value={fin.owner} onChange={(e) => patchFin({ owner: e.target.value })} className={fieldBox} style={ordBox}><option value="">Choose an owner</option>{ORDER_ACCOUNTANTS.map((a) => <option key={a} value={a}>{a}</option>)}</select></div>
+        <div><OrdLabel>Accounting Status</OrdLabel><select value={fin.accountingStatus} onChange={(e) => patchFin({ accountingStatus: e.target.value })} className={fieldBox} style={ordBox}><option value="Pending">Pending</option><option value="Completed">Accounting complete</option></select></div>
+        <div><OrdLabel>Invoice Status</OrdLabel><select value={fin.invoiceStatus} onChange={(e) => patchFin({ invoiceStatus: e.target.value })} className={fieldBox} style={ordBox}><option value="Pending">Pending</option><option value="Completed">Completed</option></select></div>
+        <div><OrdLabel>Invoice Sent Date</OrdLabel><input type="date" value={fin.invoiceSentDate} onChange={(e) => patchFin({ invoiceSentDate: e.target.value })} className={fieldBox} style={ordBox} /></div>
+        <div><OrdLabel>Payment Method</OrdLabel><select value={fin.paymentMethod} onChange={(e) => patchFin({ paymentMethod: e.target.value })} className={fieldBox} style={ordBox}><option value="">Not selected</option><option value="Bank transfer">Bank transfer</option><option value="Cash">Cash</option></select></div>
+        <div><OrdLabel>Payment Date</OrdLabel><input type="date" value={fin.paymentDate} onChange={(e) => patchFin({ paymentDate: e.target.value })} className={fieldBox} style={ordBox} /></div>
+        <div className="md:col-span-2"><OrdLabel>Finance Notes</OrdLabel><textarea rows={3} value={fin.notes} onChange={(e) => patchFin({ notes: e.target.value })} placeholder="Finance notes for the whole order" className={`${fieldBox} resize-y`} style={ordBox} /></div>
+      </div>
+
+      {driverDay !== null && <OrderDriverPicker value={draft.days[driverDay]?.driver} dates={[draft.days[driverDay]?.date]} onChange={(name) => patchDay(driverDay, { driver: name })} onClose={() => setDriverDay(null)} />}
+    </OrderModalFrame>
+  );
+}
+/* ---- Orders persistence: one db document per order in "orders"; falls back to the sample data when the page has no db (e.g. a local preview). ---- */
+function useOrdersStore() {
+  const [orders, setOrders] = useState([]);
+  const [status, setStatus] = useState("loading");
+  const dbRef = useRef(null);
+  useEffect(() => {
+    let unsub = null, cancelled = false, gotData = false;
+    const timer = setTimeout(() => { if (!gotData && !cancelled) setStatus("slow"); }, 10000);
+    (async () => {
+      let db = null;
+      try { db = window.claude?.use ? await window.claude.use("db") : null; } catch { db = null; }
+      if (cancelled) return;
+      if (!db) { clearTimeout(timer); setOrders(ORDER_SEED); setStatus("local"); return; }
+      dbRef.current = db;
+      unsub = db.collection("orders").onSnapshot(
+        (snap) => { gotData = true; clearTimeout(timer); setOrders(snap.docs.map((d) => ({ ...d.data(), id: d.id }))); setStatus("live"); },
+        () => { clearTimeout(timer); setStatus("error"); }
+      );
+    })();
+    return () => { cancelled = true; clearTimeout(timer); if (typeof unsub === "function") unsub(); };
+  }, []);
+  const save = async (o) => {
+    const clean = JSON.parse(JSON.stringify(o));
+    if (!dbRef.current) { setOrders((prev) => (prev.some((x) => x.id === o.id) ? prev.map((x) => (x.id === o.id ? clean : x)) : [...prev, clean])); return; }
+    await dbRef.current.doc(`orders/${o.id}`).set(clean);
+  };
+  const remove = async (id) => {
+    if (!dbRef.current) { setOrders((prev) => prev.filter((x) => x.id !== id)); return; }
+    await dbRef.current.doc(`orders/${id}`).delete();
+  };
+  return { orders, status, save, remove };
+}
+
 /* ---------------- Placeholder view (Orders / Dispatch Board) ---------------- */
 function PlaceholderView({ title }) {
   return (
@@ -4044,6 +5191,7 @@ function AdminShell() {
   const [airportRows, setAirportRows] = useState(AIRPORT_PRICE_SEED);
   const airportPricingValue = useMemo(() => ({ airportRows, setAirportRows }), [airportRows]);
   const [tabAreas, setTabAreas] = useState(SERVICE_AREA_SEED);
+  const ordersStore = useOrdersStore();
   const serviceAreasValue = useMemo(() => ({ tabAreas, setTabAreas }), [tabAreas]);
   const [bookingPreviewTour, setBookingPreviewTour] = useState(null);
   const bookingItinerary = useMemo(() => (bookingPreviewTour ? buildItineraryFromTour(bookingPreviewTour) : null), [bookingPreviewTour]);
@@ -4083,6 +5231,8 @@ function AdminShell() {
             <TourCatalogView tours={tours} onToggleStatus={handleToggleStatus} onEdit={openEdit} onAddTour={openAdd} onRefresh={handleRefresh} onDelete={handleDelete} onOpenBooking={openBooking} />
           ) : activeView === "pricing-cms" ? (
             <PricingCMSView />
+          ) : activeView === "orders" ? (
+            <OrdersView store={ordersStore} />
           ) : (
             <PlaceholderView title={viewTitles[activeView]} />
           )}
